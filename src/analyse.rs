@@ -1,0 +1,385 @@
+//! Der Analysierer: erklärt Codezeilen und Blöcke mit der Rust-Datenbank (_daten/*.json).
+//! Reiner Code, keine KI: Muster erkennen, in der Datenbank nachschlagen, Sätze bauen.
+
+use regex::Regex;
+use serde_json::Value;
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::LazyLock;
+
+/// Ein Eintrag aus methoden.json, nur was wir anzeigen.
+#[derive(Clone)]
+struct Methode {
+    typ: String,
+    wirkung: String,
+    kategorie: String,
+}
+
+/// Eine Erklärung zu einem Stück Code.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Hinweis {
+    pub code: String,      // z. B. "fs::write" oder ".push()"
+    pub text: String,      // "schreibt Daten in eine Datei"
+    pub kategorie: String, // aus der Datenbank, für die Zusammenfassung
+}
+
+#[derive(Default)]
+pub struct Wissen {
+    nach_pfad: HashMap<String, Methode>,      // "Vec::push", "fs::write"
+    nach_name: HashMap<String, Vec<Methode>>, // "push" -> alle push-Methoden
+    syntax: HashMap<String, String>,          // "for" / "?" -> Wirkung
+    pub methoden: usize,
+}
+
+/// Typen, die beim Raten einer Methode zuerst zählen (".push()" ist meistens Vec::push)
+const BELIEBT: &[&str] = &[
+    "Vec", "String", "str", "Option", "Result", "HashMap", "Iterator", "slice", "File", "Path", "PathBuf", "HashSet",
+    "char", "BTreeMap", "VecDeque", "Command", "Box", "Rc", "Arc",
+];
+
+/// Makros, die in der Datenbank nicht als Methode stehen
+const MAKROS: &[(&str, &str, &str)] = &[
+    ("println", "gibt Text mit Zeilenumbruch in der Konsole aus", "ausgabe"),
+    ("print", "gibt Text in der Konsole aus", "ausgabe"),
+    ("eprintln", "gibt eine Fehlermeldung in der Konsole aus", "ausgabe"),
+    ("format", "baut einen Text (String) aus Platzhaltern", "formatieren"),
+    ("write", "schreibt formatierten Text in ein Ziel", "ausgabe"),
+    ("writeln", "schreibt formatierten Text mit Zeilenumbruch in ein Ziel", "ausgabe"),
+    ("vec", "erstellt einen Vec mit diesen Elementen", "erstellen"),
+    ("panic", "bricht das Programm mit einer Fehlermeldung ab", "fehlerbehandlung"),
+    ("assert", "bricht ab, wenn die Bedingung falsch ist", "pruefen"),
+    ("assert_eq", "bricht ab, wenn die zwei Werte verschieden sind", "pruefen"),
+    ("todo", "Platzhalter: bricht ab, weil hier noch Code fehlt", "sonstiges"),
+    ("unimplemented", "Platzhalter: bricht ab, weil das noch nicht gebaut ist", "sonstiges"),
+    ("dbg", "gibt den Wert zum Debuggen aus und gibt ihn zurück", "ausgabe"),
+    ("include_str", "bindet eine Datei beim Kompilieren als Text ein", "datei_lesen"),
+];
+
+/// Kategorie -> Teil eines Satzes für die Block-Zusammenfassung
+const VERBEN: &[(&str, &str)] = &[
+    ("datei_schreiben", "schreibt Dateien"),
+    ("datei_lesen", "liest Dateien"),
+    ("ordner", "arbeitet mit Ordnern"),
+    ("pfad", "arbeitet mit Pfaden"),
+    ("netzwerk", "nutzt das Netzwerk"),
+    ("prozess", "startet oder steuert Programme"),
+    ("thread", "nutzt Threads"),
+    ("synchronisation", "synchronisiert Threads"),
+    ("eingabe", "liest Eingaben"),
+    ("ausgabe", "gibt etwas aus"),
+    ("erstellen", "erstellt Werte"),
+    ("hinzufuegen", "fügt Elemente hinzu"),
+    ("entfernen", "entfernt Elemente"),
+    ("aendern", "ändert Werte"),
+    ("lesen", "liest Werte aus"),
+    ("suchen", "sucht etwas"),
+    ("sortieren", "sortiert"),
+    ("vergleichen", "vergleicht Werte"),
+    ("pruefen", "prüft Bedingungen"),
+    ("iterieren", "geht Elemente durch"),
+    ("zaehlen", "zählt"),
+    ("umwandeln", "wandelt Werte um"),
+    ("formatieren", "formatiert Text"),
+    ("fehlerbehandlung", "behandelt Fehler"),
+    ("mathe", "rechnet"),
+    ("zeit", "misst oder wartet Zeit"),
+    ("speicher", "verwaltet Speicher"),
+];
+
+static PFAD_AUFRUF: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\b([A-Za-z_]\w*(?:::[A-Za-z_]\w*)+)\s*(?:::<[^>]*>)?\s*\(").unwrap());
+static METHODE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\.([a-z_]\w*)\s*(?:::<[^>]*>)?\s*\(").unwrap());
+static MAKRO: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b([a-z_]\w*)!\s*[(\[{]").unwrap());
+static WORT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b[a-z]+\b").unwrap());
+
+impl Wissen {
+    /// Liest methoden.json und syntax.json aus dem Datenbank-Ordner.
+    pub fn laden(dir: &Path) -> Result<Wissen, String> {
+        let lies = |name: &str| -> Result<Value, String> {
+            let text = std::fs::read_to_string(dir.join(name)).map_err(|e| format!("{name}: {e}"))?;
+            serde_json::from_str(&text).map_err(|e| format!("{name}: {e}"))
+        };
+        let mut w = Wissen::default();
+        for m in lies("methoden.json")?.as_array().into_iter().flatten() {
+            let (Some(id), Some(wirkung)) = (m["id"].as_str(), m["wirkung"].as_str()) else { continue };
+            let teile: Vec<&str> = id.split("::").collect();
+            let name = teile[teile.len() - 1];
+            let mut kategorie = m["kategorie"].as_str().unwrap_or("sonstiges").to_owned();
+            // Die Datenbank sortiert fs-Funktionen oft als "erstellen"; für die Zusammenfassung zählt die Datei
+            if id.contains("fs::") || m["typ"] == "File" {
+                let schreibt = ["write", "create", "remove", "rename", "copy", "set_len", "write_all"];
+                kategorie = if schreibt.iter().any(|s| name.starts_with(s)) { "datei_schreiben" } else { "datei_lesen" }.into();
+            }
+            let methode = Methode { typ: m["typ"].as_str().unwrap_or("").to_owned(), wirkung: wirkung.to_owned(), kategorie };
+            let kurz = teile[teile.len().saturating_sub(2)..].join("::");
+            w.nach_pfad.entry(kurz).or_insert_with(|| methode.clone());
+            w.nach_name.entry(name.to_owned()).or_default().push(methode);
+            w.methoden += 1;
+        }
+        for s in lies("syntax.json")?.as_array().into_iter().flatten() {
+            let (Some(z), Some(wirkung)) = (s["zeichen"].as_str(), s["wirkung"].as_str()) else { continue };
+            w.syntax.entry(z.to_owned()).or_insert_with(|| wirkung.to_owned());
+        }
+        Ok(w)
+    }
+
+    fn methode(&self, name: &str) -> Option<&Methode> {
+        let alle = self.nach_name.get(name)?;
+        BELIEBT.iter().find_map(|typ| alle.iter().find(|m| m.typ == *typ)).or_else(|| alle.first())
+    }
+
+    /// Methoden, die mit `prefix` anfangen: (Name, Wirkung). Häufige Typen (Vec, String, …) und kurze Namen zuerst.
+    pub fn vorschlaege(&self, prefix: &str, max: usize) -> Vec<(&str, &str)> {
+        let mut names: Vec<&String> = self.nach_name.keys().filter(|n| n.starts_with(prefix) && n.as_str() != prefix).collect();
+        let beliebt = |n: &str| self.nach_name[n].iter().any(|m| BELIEBT.contains(&m.typ.as_str()));
+        names.sort_by_key(|n| (!beliebt(n), n.len(), n.as_str()));
+        names.into_iter().take(max).filter_map(|n| Some((n.as_str(), self.methode(n)?.wirkung.as_str()))).collect()
+    }
+
+    /// Erklärt eine Zeile. Kommentare und Textinhalte werden nicht als Code gelesen.
+    pub fn zeile(&self, line: &str) -> Vec<Hinweis> {
+        let (code, texte) = ohne_text(line);
+        let mut out = Vec::new();
+        let mut add = |code: String, text: String, kat: &str| {
+            if !out.iter().any(|h: &Hinweis| h.code == code) {
+                out.push(Hinweis { code, text, kategorie: kat.to_owned() });
+            }
+        };
+        let trimmed = code.trim_start().trim_start_matches("pub ").trim_start_matches("pub(crate) ");
+        let erstes_wort = |prefix: &str| trimmed.strip_prefix(prefix).map(|r| ident(r.trim_start_matches("mut ")));
+        if let Some(n) = erstes_wort("fn ").or_else(|| erstes_wort("async fn ")) {
+            add(format!("fn {n}"), format!("definiert die Funktion `{n}`"), "sonstiges");
+        } else if let Some(n) = erstes_wort("let ") {
+            let was = if trimmed.starts_with("let mut ") { "veränderbare Variable" } else { "Variable" };
+            add(format!("let {n}"), format!("legt die {was} `{n}` an"), "sonstiges");
+        } else if let Some(rest) = trimmed.strip_prefix("use ") {
+            let was = rest.trim_end_matches(';').trim();
+            add("use".into(), format!("holt `{was}` in diesen Bereich"), "sonstiges");
+        } else {
+            for (kw, was) in [("struct ", "Datentyp (struct)"), ("enum ", "Auswahl-Typ (enum)"), ("trait ", "Trait"), ("mod ", "Modul"), ("const ", "Konstante"), ("static ", "globale Variable"), ("type ", "Typ-Alias")] {
+                if let Some(n) = erstes_wort(kw) {
+                    add(format!("{}{n}", kw), format!("definiert den {was} `{n}`"), "sonstiges");
+                }
+            }
+            if let Some(rest) = trimmed.strip_prefix("impl") {
+                let rest = rest.trim_start_matches(|c: char| c == '<' || c.is_whitespace());
+                let ziel = rest.split(" for ").last().map(ident).unwrap_or_default();
+                add("impl".into(), format!("baut Funktionen für `{ziel}`"), "sonstiges");
+            }
+        }
+        for c in MAKRO.captures_iter(&code) {
+            if let Some((name, text, kat)) = MAKROS.iter().find(|m| m.0 == &c[1]) {
+                add(format!("{name}!"), (*text).into(), kat);
+            }
+        }
+        for c in PFAD_AUFRUF.captures_iter(&code) {
+            let teile: Vec<&str> = c[1].split("::").collect();
+            let kurz = teile[teile.len() - 2..].join("::");
+            if let Some(m) = self.nach_pfad.get(&kurz) {
+                add(kurz, m.wirkung.clone(), &m.kategorie);
+            }
+        }
+        for c in METHODE.captures_iter(&code) {
+            if let Some(m) = self.methode(&c[1]) {
+                add(format!(".{}()", &c[1]), m.wirkung.clone(), &m.kategorie);
+            }
+        }
+        for w in WORT.find_iter(&code) {
+            let kw = w.as_str();
+            let eigen = ["fn", "let", "use", "pub", "mut", "struct", "enum", "trait", "mod", "const", "static", "type", "impl", "self", "true", "false", "in", "as", "crate", "super"];
+            if eigen.contains(&kw) {
+                continue;
+            }
+            if let Some(text) = self.syntax.get(kw) {
+                add(kw.into(), text.clone(), "sonstiges");
+            }
+        }
+        if code.contains('?') {
+            if let Some(text) = self.syntax.get("?") {
+                add("?".into(), text.clone(), "fehlerbehandlung");
+            }
+        }
+        for t in texte.iter().filter(|t| sieht_aus_wie_pfad(t)) {
+            add(format!("\"{t}\""), format!("Pfad: {t}"), "pfadtext");
+        }
+        out
+    }
+
+    /// Ein Satz für mehrere Zeilen: "Dieser Block schreibt Dateien und gibt etwas aus (Pfad: …)."
+    pub fn block(&self, lines: &[&str]) -> Option<String> {
+        let hinweise: Vec<Hinweis> = lines.iter().flat_map(|l| self.zeile(l)).collect();
+        let verben: Vec<&str> =
+            VERBEN.iter().filter(|(k, _)| hinweise.iter().any(|h| h.kategorie == *k)).map(|(_, v)| *v).take(4).collect();
+        if verben.is_empty() {
+            return None;
+        }
+        let mut satz = String::from("Dieser Block ");
+        for (i, v) in verben.iter().enumerate() {
+            if i > 0 {
+                satz += if i == verben.len() - 1 { " und " } else { ", " };
+            }
+            satz += v;
+        }
+        let pfade: Vec<&str> = hinweise.iter().filter(|h| h.kategorie == "pfadtext").map(|h| h.code.as_str()).collect();
+        if !pfade.is_empty() {
+            satz += &format!(" (Pfad: {})", pfade.join(", "));
+        }
+        Some(satz + ".")
+    }
+}
+
+/// Code ohne Kommentar und ohne Textinhalte, dazu die Textinhalte selbst.
+fn ohne_text(line: &str) -> (String, Vec<String>) {
+    let (mut code, mut texte, mut cur) = (String::new(), Vec::new(), None::<String>);
+    let mut chars = line.chars().peekable();
+    while let Some(c) = chars.next() {
+        match (&mut cur, c) {
+            (Some(t), '\\') => {
+                t.push(c);
+                if let Some(n) = chars.next() {
+                    t.push(n);
+                }
+            }
+            (Some(_), '"') => {
+                texte.push(cur.take().unwrap_or_default());
+                code.push_str("\"\"");
+            }
+            (Some(t), _) => t.push(c),
+            (None, '"') => cur = Some(String::new()),
+            (None, '/') if chars.peek() == Some(&'/') => break,
+            (None, _) => code.push(c),
+        }
+    }
+    (code, texte)
+}
+
+fn ident(s: &str) -> String {
+    s.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect()
+}
+
+fn sieht_aus_wie_pfad(t: &str) -> bool {
+    let endung = [".txt", ".json", ".toml", ".rs", ".csv", ".log", ".png", ".exe", ".md"];
+    t.len() > 2 && (t.contains(":\\") || t.contains(":/") || t.starts_with('/') || t.starts_with("./") || t.contains("Downloads") || endung.iter().any(|e| t.ends_with(e)))
+}
+
+/// Häufige rustc-/clippy-Meldungen auf Deutsch. None = unbekannt, dann bleibt das Original.
+pub fn deutsch(msg: &str) -> Option<String> {
+    static MUSTER: LazyLock<Vec<(Regex, &str)>> = LazyLock::new(|| {
+        [
+            (r"^unused variable: `(.+)`$", "Die Variable `$1` wird nie benutzt"),
+            (r"^unused imports?: (.+)$", "Unnötiger Import: $1"),
+            (r"^(function|method|associated function) `(.+)` should have a snake case name$", "Funktion `$2` sollte klein_mit_unterstrich heißen"),
+            (r"^variable `(.+)` should have a snake case name$", "Variable `$1` sollte klein_mit_unterstrich heißen"),
+            (r"^(structure field|field) `(.+)` should have a snake case name$", "Feld `$2` sollte klein_mit_unterstrich heißen"),
+            (r"^(type|trait|variant|enum) `(.+)` should have an upper camel case name$", "`$2` sollte GroßAmAnfang heißen (CamelCase)"),
+            (r"^(constant|static variable) `(.+)` should have an upper case name$", "`$2` sollte GANZ_GROSS heißen"),
+            (r"^mismatched types$", "Die Typen passen nicht zusammen"),
+            (r"^cannot find value `(.+)` in this scope$", "`$1` gibt es hier nicht. Tippfehler oder nicht angelegt?"),
+            (r"^cannot find function `(.+)` in this scope$", "Die Funktion `$1` gibt es hier nicht"),
+            (r"^cannot find type `(.+)` in this scope$", "Den Typ `$1` gibt es hier nicht. Fehlt ein `use`?"),
+            (r"^cannot find macro `(.+)` in this scope$", "Das Makro `$1!` gibt es nicht"),
+            (r"^unresolved import `(.+)`$", "Import `$1` nicht gefunden"),
+            (r"^borrow of moved value: `(.+)`$", "`$1` wurde schon weitergegeben und kann hier nicht mehr benutzt werden"),
+            (r"^use of moved value: `(.+)`$", "`$1` wurde schon weitergegeben und kann hier nicht mehr benutzt werden"),
+            (r"^cannot borrow `(.+)` as mutable, as it is not declared as mutable$", "`$1` ist nicht veränderbar, mit `let mut` anlegen"),
+            (r"^cannot assign twice to immutable variable `(.+)`$", "`$1` ist nicht veränderbar, mit `let mut` anlegen"),
+            (r"^variable does not need to be mutable$", "Das `mut` ist hier unnötig"),
+            (r"^(function|method|associated function|constant|static) `(.+)` is never used$", "`$2` wird nirgends benutzt"),
+            (r"^(struct|enum) `(.+)` is never (constructed|used)$", "`$2` wird nirgends benutzt"),
+            (r"^fields? (.+) (is|are) never read$", "Feld $1 wird nie gelesen"),
+            (r"^variant `(.+)` is never constructed$", "Variante `$1` wird nie benutzt"),
+            (r"^expected `;`, found (.+)$", "Hier fehlt ein `;`"),
+            (r"^expected one of (.+), found (.+)$", "Hier stimmt die Schreibweise nicht: erwartet war $1"),
+            (r"^unused `(.+)` that must be used$", "Das Ergebnis (`$1`) wird ignoriert, mögliche Fehler gehen unter"),
+            (r"^unreachable statement$", "Dieser Code wird nie erreicht"),
+            (r"^this file contains an unclosed delimiter$", "Hier fehlt eine schließende Klammer"),
+            (r"^unexpected closing delimiter: `(.+)`$", "Eine `$1` zu viel"),
+            (r"^no method named `(.+)` found for (.+) in the current scope$", "`$2` hat keine Methode `$1`"),
+            (r"^no field `(.+)` on type `(.+)`$", "`$2` hat kein Feld `$1`"),
+            (r"^missing field `(.+)` in initializer of `(.+)`$", "Beim Anlegen von `$2` fehlt das Feld `$1`"),
+            (r"^this function takes (\d+) arguments? but (\d+) arguments? (was|were) supplied$", "Die Funktion will $1 Werte, bekommt aber $2"),
+            (r"^redundant clone$", "Das `.clone()` ist unnötig"),
+            (r"^this `if` has identical blocks$", "Beide Zweige vom `if` sind gleich"),
+            (r"^needless `return` statement$", "Das `return` ist unnötig, der letzte Ausdruck wird eh zurückgegeben"),
+            (r"^length comparison to zero$", "Statt Länge mit 0 vergleichen: `.is_empty()` nehmen"),
+            (r"^used `unwrap\(\)` on (.+)$", "`unwrap()` stürzt ab, wenn hier kein Wert ist"),
+            (r"^called `(.+)` on (.+)$", "`$1` geht einfacher"),
+            // Hilfe-Texte
+            (r"^convert the identifier to snake case: `(.+)`$", "so schreiben: `$1`"),
+            (r"^convert the identifier to upper camel case: `(.+)`$", "so schreiben: `$1`"),
+            (r"^convert the identifier to upper case: `(.+)`$", "so schreiben: `$1`"),
+            (r"^if this is intentional, prefix it with an underscore: `(.+)`$", "falls Absicht, mit Unterstrich: `$1`"),
+            (r"^remove the whole `use` item$", "die ganze `use`-Zeile löschen"),
+            (r"^remove the unused imports?$", "den Import löschen"),
+            (r"^remove this `mut`$", "`mut` löschen"),
+            (r"^consider changing this to be mutable: `(.+)`$", "veränderbar machen: `$1`"),
+            (r"^try: `(.+)`$", "besser: `$1`"),
+            (r"^try this: `(.+)`$", "besser: `$1`"),
+            (r"^remove `return`: `(.+)`$", "`return` weglassen: `$1`"),
+            (r"^remove this: `(.*)`$", "das hier löschen"),
+            (r"^add `;` here: `(.+)`$", "hier `;` ergänzen"),
+            (r"^a local variable with a similar name exists: `(.+)`$", "meintest du `$1`?"),
+            (r"^a function with a similar name exists: `(.+)`$", "meintest du `$1`?"),
+            (r"^there is a method `(.+)` with a similar name(.*)$", "meintest du `$1`?"),
+            (r"^consider importing (this|one of these) .+: `(.+)`$", "importieren: `$2`"),
+            (r"^expected `(.+)`, found `(.+)`$", "erwartet `$1`, gefunden `$2`"),
+        ]
+        .into_iter()
+        .map(|(re, de)| (Regex::new(re).unwrap(), de))
+        .collect()
+    });
+    let msg = msg.trim();
+    MUSTER.iter().find(|(re, _)| re.is_match(msg)).map(|(re, de)| re.replace(msg, *de).into_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_wissen() -> Wissen {
+        let dir = std::env::temp_dir().join("syntax_analyse_test");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("methoden.json"),
+            r#"[{"id":"std::fs::write","typ":null,"wirkung":"schreibt Daten in eine Datei","kategorie":"erstellen"},
+               {"id":"std::vec::Vec::push","typ":"Vec","wirkung":"fügt ein Element hinten an","kategorie":"hinzufuegen"},
+               {"id":"std::collections::BinaryHeap::push","typ":"BinaryHeap","wirkung":"fügt Element hinzu","kategorie":"hinzufuegen"},
+               {"id":"str::len","typ":"str","wirkung":null,"kategorie":"zaehlen"}]"#,
+        )
+        .unwrap();
+        std::fs::write(dir.join("syntax.json"), r#"[{"zeichen":"for","wirkung":"wiederholt für jedes Element"},{"zeichen":"?","wirkung":"gibt Fehler sofort weiter"}]"#).unwrap();
+        Wissen::laden(&dir).unwrap()
+    }
+
+    #[test]
+    fn zeilen_erklaeren() {
+        let w = test_wissen();
+        assert_eq!(w.methoden, 3, "Einträge ohne Wirkung werden übersprungen");
+        let h = w.zeile(r#"    std::fs::write("C:/Users/x/Downloads/a.txt", text)?; // speichern"#);
+        let codes: Vec<&str> = h.iter().map(|h| h.code.as_str()).collect();
+        assert_eq!(codes, ["fs::write", "?", "\"C:/Users/x/Downloads/a.txt\""]);
+        assert_eq!(h[0].kategorie, "datei_schreiben");
+        let h = w.zeile("let mut v = Vec::new(); v.push(1); // .push() im Kommentar zählt nicht");
+        assert_eq!(h[0].text, "legt die veränderbare Variable `v` an");
+        assert_eq!(h.iter().find(|h| h.code == ".push()").unwrap().text, "fügt ein Element hinten an", "Vec vor BinaryHeap");
+        assert_eq!(w.zeile(r#"println!("for x in y");"#).len(), 1, "Text in Anführungszeichen ist kein Code");
+        let satz = w.block(&["for x in list {", r#"  std::fs::write("out.txt", x)?;"#, r#"  println!("ok");"#, "}"]).unwrap();
+        assert_eq!(satz, "Dieser Block schreibt Dateien, gibt etwas aus und behandelt Fehler (Pfad: \"out.txt\").");
+    }
+
+    #[test]
+    fn meldungen_deutsch() {
+        assert_eq!(deutsch("function `FooBar` should have a snake case name").unwrap(), "Funktion `FooBar` sollte klein_mit_unterstrich heißen");
+        assert_eq!(deutsch("convert the identifier to snake case: `foo_bar`").unwrap(), "so schreiben: `foo_bar`");
+        assert_eq!(deutsch("unused variable: `x`").unwrap(), "Die Variable `x` wird nie benutzt");
+        assert!(deutsch("something totally new").is_none());
+    }
+
+    #[test]
+    fn vorschlaege() {
+        let w = test_wissen();
+        assert_eq!(w.vorschlaege("pu", 8), [("push", "fügt ein Element hinten an")]);
+        assert!(w.vorschlaege("push", 8).is_empty(), "fertiges Wort braucht keinen Vorschlag");
+        assert!(w.vorschlaege("xyz", 8).is_empty());
+    }
+}
