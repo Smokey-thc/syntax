@@ -90,9 +90,9 @@ syntax-check erneut, bis "Keine Probleme." kommt.
 
 ## Selbst bauen
 
-Du brauchst nur [Rust](https://rustup.rs). Clippy ist nicht nötig: Syntax prüft selbst **485 Stil-Regeln zu 275 Clippy-Lints**, auch über mehrere Zeilen, die meisten mit Korrektur per Klick: `.len() == 0` → `.is_empty()`, `== true`, `== None`, `if … { true } else { false }`, `.filter(…).next()` → `.find(…)`, `x + 0`, `x * -1` → `-x`, `std::u32::MAX` → `u32::MAX`, `3.14` → `PI`, `.unwrap_or_else(|| 0)` → `.unwrap_or(0)`, `.and_then(|x| Some(…))` → `.map(…)`, `match x { A => true, _ => false }` → `matches!`, `c >= 'a' && c <= 'z'` → `.is_ascii_lowercase()`, `println!("{}", x)` → `println!("{x}")`, `#[cfg(linux)]` → `#[cfg(target_os = "linux")]`, unnötiges `return`, `&String`/`&Vec` als Parameter, `let t = a; a = b; b = t;` → `std::mem::swap`, `let x; x = 5;` → `let x = 5;` und vieles mehr. Code mit `#[allow(clippy::…)]` und Makro-Code bleiben in Ruhe. Wer Clippy installiert hat, kann es in den Einstellungen zuschalten.
+Du brauchst nur [Rust](https://rustup.rs). Clippy ist nicht nötig: Syntax prüft selbst **480 Stil-Regeln zu 272 Lints** von Clippy und Rust, auch über mehrere Zeilen, die meisten mit Korrektur per Klick: `.len() == 0` → `.is_empty()`, `== true`, `== None`, `if … { true } else { false }`, `.filter(…).next()` → `.find(…)`, `x + 0`, `x * -1` → `-x`, `std::u32::MAX` → `u32::MAX`, `3.14` → `PI`, `.unwrap_or_else(|| 0)` → `.unwrap_or(0)`, `.and_then(|x| Some(…))` → `.map(…)`, `match x { A => true, _ => false }` → `matches!`, `c >= 'a' && c <= 'z'` → `.is_ascii_lowercase()`, `println!("{}", x)` → `println!("{x}")`, `#[cfg(linux)]` → `#[cfg(target_os = "linux")]`, unnötiges `return`, `&String`/`&Vec` als Parameter, `let t = a; a = b; b = t;` → `std::mem::swap`, `let x; x = 5;` → `let x = 5;` und vieles mehr. Code mit `#[allow(clippy::…)]`, Makro-Code und der Rumpf von `macro_rules!` bleiben in Ruhe. Wer Clippy installiert hat, kann es in den Einstellungen zuschalten.
 
-Wie bei Clippy gibt es drei Gruppen. **Standard** ist immer an. **Streng** (wie `clippy::pedantic`) und **Einschränkungen** (wie `clippy::restriction`, z. B. „kein `unwrap()`“, „kein `println!`“) schaltest du in der `Cargo.toml` zu, genau wie bei Clippy:
+Die Gruppen sind dieselben wie im aktuellen Clippy. **Standard** ist immer an. **Streng** (`clippy::pedantic`), **Nursery** (`clippy::nursery`, noch nicht ausgereift) und **Einschränkungen** (`clippy::restriction`, z. B. „kein `unwrap()`“, „kein `println!`“) schaltest du in der `Cargo.toml` zu, genau wie bei Clippy:
 
 ```toml
 [lints.clippy]
@@ -101,7 +101,7 @@ unwrap_used = "warn"   # einzelne Einschränkung
 len_zero = "allow"     # eine Regel ausschalten
 ```
 
-`#![warn(clippy::…)]` und `#![allow(clippy::…)]` in `src/main.rs` oder `src/lib.rs` gehen auch.
+`#![warn(clippy::…)]` und `#![allow(clippy::…)]` gehen auch: in `src/main.rs`/`src/lib.rs` für das ganze Projekt, oben in einer anderen Datei nur für diese Datei. Steht in der `Cargo.toml` eine `rust-version`, schlägt Syntax wie Clippy nichts vor, was es in dieser Rust-Version noch nicht gibt (z. B. `.is_some_and()` erst ab 1.70). Regeln, die sich widersprechen (`0u8` ↔ `0_u8`), schweigen, wenn beide nur über `restriction` an sind.
 
 ```sh
 git clone https://github.com/Smokey-thc/syntax.git
@@ -130,7 +130,7 @@ Der Analysierer liest seine Datenbank (`methoden.json` und `syntax.json`) aus `D
 - [x] Analysierer mit Wissens-Datenbank, Erklär-Hinweise, Block-Zusammenfassung
 - [x] `syntax-check` für KI-Assistenten, mit `--fix` und `--erklaer datei:zeile`
 - [x] Schlüsselwort-Erklärungen komplett auf Deutsch (`for`, `let`, `fn` …)
-- [x] Eigene Stil-Prüfung mit 485 Regeln zu 275 Clippy-Lints, auch über mehrere Zeilen, mit den Gruppen Standard/Streng/Einschränkungen wie bei Clippy. Clippy ist nicht mehr nötig
+- [x] Eigene Stil-Prüfung mit 480 Regeln zu 272 Lints, auch über mehrere Zeilen, mit den Gruppen Standard/Streng/Nursery/Einschränkungen wie bei Clippy, inklusive `rust-version`. Clippy ist nicht mehr nötig
 - [x] `--fix` repariert in mehreren Runden, der Code läuft danach unverändert weiter
 - [x] Beheben per Klick, Neuladen bei Änderungen, Autovervollständigung
 - [x] Einstellungen mit Farbschemas, Schriften, Tastenkürzeln, Sprache und GitHub

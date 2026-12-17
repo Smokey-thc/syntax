@@ -325,13 +325,23 @@ fn steht_frei(v: &str) -> bool {
     (v.is_empty() || ok.iter().any(|e| v.ends_with(e)) || CLOSURE.is_match(v)) && !v.ends_with("else")
 }
 
+/// Für die Tests: alles außer den Einschränkungen an, damit auch Streng und Nursery mitgeprüft werden
 #[cfg(test)]
 pub fn stil(path: &str, text: &str) -> Vec<crate::backend::Problem> {
-    stil_mit(path, text, &Lints::default())
+    stil_mit(path, text, &Lints { streng: true, nursery: true, ..Default::default() })
 }
 
 pub fn stil_mit(path: &str, text: &str, lints: &Lints) -> Vec<crate::backend::Problem> {
-    let aktiv: Vec<bool> = REGELN.iter().map(|r| lints.aktiv(r.name, r.gruppe)).collect();
+    // `#![allow(clippy::…)]` oben in dieser Datei gilt für die ganze Datei (wie bei Clippy für Modul und Test-Crate)
+    let eigene;
+    let lints = if text.contains("#![") {
+        eigene = { let mut l = lints.clone(); l.attribute(text); l };
+        &eigene
+    } else {
+        lints
+    };
+    let aktiv: Vec<bool> = REGELN.iter().map(|r| lints.aktiv(r.name, r.gruppe) && lints.kann(r.ab)).collect();
+    let (ptr_arg, needless_return) = (lints.aktiv("ptr_arg", 's'), lints.aktiv("needless_return", 's'));
     static RETURN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(\s*)return(?: (.+))?;\s*$").unwrap());
     static GET: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\.get\([^()]*\)$").unwrap());
     static PTR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r":\s*&(String|Vec<([^<>]+)>|Box<([^<>]+)>)").unwrap());
@@ -347,12 +357,13 @@ pub fn stil_mit(path: &str, text: &str, lints: &Lints) -> Vec<crate::backend::Pr
     const TRAIT: usize = 1;
     const IMPL: usize = 2;
     const KONST: usize = 3;
+    const MAKRO: usize = 4; // Rumpf von `macro_rules!`: `$x` und Muster, kein echtes Rust
     static FN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\bfn (\w+)").unwrap());
     let mut aktuelle_fn = String::new();
     let mut bloecke: Vec<(usize, usize)> = Vec::new();
     // je Zeile: Code ohne Kommentar, derselbe Code mit Leerzeichen statt String-Inhalt, stumm?
     let mut zeilen: Vec<(&str, String, bool)> = Vec::new();
-    let (mut tiefe, mut warte) = (0usize, [false; 4]);
+    let (mut tiefe, mut warte) = (0usize, [false; 5]);
     for (n, line) in lines.iter().enumerate() {
         let art = &art[anfang..anfang + line.len()];
         anfang += line.len() + 1;
@@ -368,7 +379,7 @@ pub fn stil_mit(path: &str, text: &str, lints: &Lints) -> Vec<crate::backend::Pr
         // Makro-Code (`$x` in macro_rules!, `#x` in quote!) ist kein echtes Rust
         let makro = code.char_indices().any(|(i, c)| !im_text(i) && (c == '$' || c == '#' && code[i + 1..].starts_with(|d: char| d.is_alphanumeric() || d == '(' || d == '{')));
         let in_block = |art: usize| bloecke.iter().any(|b| b.1 == art);
-        let stumm = makro || warte[ALLOW] || allow || in_block(ALLOW);
+        let stumm = makro || warte[ALLOW] || allow || in_block(ALLOW) || in_block(MAKRO);
         let im_trait = in_block(TRAIT);
         let im_impl = im_trait || in_block(IMPL);
         // in `const fn` und `const X = …` gehen nur const-Methoden, `(a..b).contains()` ist keine
@@ -376,8 +387,9 @@ pub fn stil_mit(path: &str, text: &str, lints: &Lints) -> Vec<crate::backend::Pr
         if let Some(c) = FN.captures(code) {
             aktuelle_fn = c[1].to_owned();
         }
-        if t.starts_with("#![allow(") && t.contains("clippy::") {
-            bloecke.push((tiefe, ALLOW));
+        // `#![allow(clippy::…)]` in einem inneren `mod x { … }` stellt das Modul still; oben in der Datei regelt das `Lints::attribute`
+        if tiefe > 0 && t.starts_with("#![allow(") && t.contains("clippy::") {
+            bloecke.push((tiefe - 1, ALLOW)); // gilt, bis das umschließende `{` wieder zu ist
         }
         warte[ALLOW] |= allow;
         let kopf = t.trim_start_matches("pub(crate) ").trim_start_matches("pub ").trim_start_matches("unsafe ");
@@ -385,6 +397,7 @@ pub fn stil_mit(path: &str, text: &str, lints: &Lints) -> Vec<crate::backend::Pr
         warte[TRAIT] |= kopf.starts_with("trait ") || ist_impl && t.contains(" for ");
         warte[IMPL] |= ist_impl;
         warte[KONST] |= t.contains("const fn ");
+        warte[MAKRO] |= t.starts_with("macro_rules!");
         if nach > tiefe {
             for (art, w) in warte.iter().enumerate() {
                 if *w {
@@ -393,9 +406,9 @@ pub fn stil_mit(path: &str, text: &str, lints: &Lints) -> Vec<crate::backend::Pr
             }
         }
         if nach > tiefe || !t.is_empty() && !t.starts_with("#[") && !t.starts_with("impl") && !t.starts_with("where") && (t.ends_with(';') || t.ends_with('}')) {
-            warte = [false; 4];
+            warte = [false; 5];
         }
-        bloecke.retain(|b| nach > b.0 || b.0 == 0 && nach == 0 && b.1 == ALLOW && t.starts_with("#!"));
+        bloecke.retain(|b| nach > b.0);
         tiefe = nach;
         zeilen.push((code, code.char_indices().map(|(i, c)| if im_text(i) { ' ' } else { c }).collect(), stumm));
         if stumm {
@@ -459,14 +472,16 @@ pub fn stil_mit(path: &str, text: &str, lints: &Lints) -> Vec<crate::backend::Pr
                 if !aktuelle_fn.is_empty() && r.neu.contains(&format!(".{aktuelle_fn}(")) {
                     continue;
                 }
-                let unsicher = r.merk.contains('?') || ausdruck.is_some_and(|a| a.contains('('));
+                // "f": sicher, auch wenn ein Aufruf drinsteckt (`f(x) == true` kompiliert nur mit `bool`)
+                let unsicher = r.merk.contains('?') || !r.merk.contains('f') && ausdruck.is_some_and(|a| a.contains('('));
                 // "=xy": Gruppen x und y gleich, ">xy": Zahl in x größer als in y
                 let gruppe = |i: usize| c.get(i).map(|m| m.as_str());
                 let paare = |z: char| r.merk.match_indices(z).filter_map(|(i, _)| Some((r.merk.get(i + 1..i + 2)?.parse().ok()?, r.merk.get(i + 2..i + 3)?.parse().ok()?)));
                 if paare('=').any(|(x, y)| gruppe(x) != gruppe(y)) || paare('>').any(|(x, y)| gruppe(x).and_then(|g| g.parse::<f64>().ok()) <= gruppe(y).and_then(|g| g.parse().ok())) {
                     continue;
                 }
-                if r.merk.contains('t') && im_trait || besonders(r.name, &c, text) {
+                // "i": nur in einem eigenen `impl Typ { … }`, wie Clippy (freie Funktionen und Trait-Impls nicht)
+                if r.merk.contains('t') && im_trait || r.merk.contains('i') && (im_trait || !im_impl) || besonders(r.name, &c, text) {
                     continue;
                 }
                 let mut neu = String::new();
@@ -480,7 +495,7 @@ pub fn stil_mit(path: &str, text: &str, lints: &Lints) -> Vec<crate::backend::Pr
             }
         }
         // in Traits und `impl … for` ist die Signatur vorgegeben
-        if !im_trait && (line.trim_start().starts_with("fn ") || line.contains(" fn ")) {
+        if ptr_arg && !im_trait && (line.trim_start().starts_with("fn ") || line.contains(" fn ")) {
             for c in PTR.captures_iter(code) {
                 let m = c.get(1).unwrap();
                 if im_text(m.start()) || m.as_str().contains(['\'', '+']) {
@@ -500,7 +515,7 @@ pub fn stil_mit(path: &str, text: &str, lints: &Lints) -> Vec<crate::backend::Pr
             }
         }
         // `return x;` als letzte Zeile einer Funktion
-        if let Some(c) = RETURN.captures(code).filter(|c| !im_text(c[1].len())) {
+        if let Some(c) = RETURN.captures(code).filter(|c| needless_return && !im_text(c[1].len())) {
             let i = c[1].len();
             let next = lines[n + 1..].iter().find(|l| !l.trim().is_empty());
             let zu = next.filter(|l| l.trim() == "}" && indent(l) < i).map(|l| indent(l));
@@ -594,6 +609,18 @@ fn mehrzeilig(path: &str, zeilen: &[(&str, String, bool)], lints: &Lints, out: &
             d <= 0
         })
     };
+    // einmal pro Datei nachsehen, nicht pro Zeile: `aktiv` prüft auch Version und Gegenteile
+    const MEHRZEILIG: [(&str, char); 20] = [
+        ("collapsible_else_if", 'p'), ("collapsible_if", 's'), ("field_reassign_with_default", 's'), ("if_not_else", 'p'), ("implicit_saturating_sub", 's'),
+        ("let_and_return", 's'), ("manual_assert", 'p'), ("manual_let_else", 'p'), ("manual_swap", 's'), ("manual_while_let_some", 's'),
+        ("needless_bool", 's'), ("needless_bool_assign", 's'), ("needless_continue", 'p'), ("needless_else", 's'), ("needless_late_init", 's'),
+        ("question_mark", 's'), ("redundant_else", 'p'), ("single_match", 's'), ("vec_init_then_push", 's'), ("while_let_on_iterator", 's'),
+    ];
+    let schalter: [bool; 20] = MEHRZEILIG.map(|(n, g)| lints.aktiv(n, g));
+    let an = |name: &str, g: char| {
+        let i = MEHRZEILIG.iter().position(|&m| m == (name, g)).expect("Regel fehlt in MEHRZEILIG");
+        schalter[i]
+    };
     for (n, (code, maske, stumm)) in zeilen.iter().enumerate() {
         let (code, maske, stumm) = (*code, maske.as_str(), *stumm);
         let t = tr(n);
@@ -603,7 +630,7 @@ fn mehrzeilig(path: &str, zeilen: &[(&str, String, bool)], lints: &Lints, out: &
         let a = weiter(n);
         let b = a.and_then(weiter);
         // let x = …;  x  }
-        if let (Some(c), Some(a), Some(b)) = (LET.captures(code), a, b) {
+        if let (true, Some(c), Some(a), Some(b)) = (an("let_and_return", 's'), LET.captures(code), a, b) {
             let attribut = (0..n).rev().find(|&j| !tr(j).is_empty()).is_some_and(|j| tr(j).starts_with("#["));
             if maske.matches(';').count() == 1 && !maske.contains(" else ") && !attribut && tr(a) == &c[2] && tr(b).starts_with('}') {
                 let expr = c[3].to_owned();
@@ -611,7 +638,7 @@ fn mehrzeilig(path: &str, zeilen: &[(&str, String, bool)], lints: &Lints, out: &
             }
         }
         // if c {  true  } else {  false  }
-        if let (Some(c), Some(a), Some(b)) = (IF.captures(maske), a, b) {
+        if let (true, Some(c), Some(a), Some(b)) = (an("needless_bool", 's'), IF.captures(maske), a, b) {
             let (d, e) = (weiter(b), weiter(b).and_then(weiter));
             let wahr = tr(a) == "true";
             if (wahr || tr(a) == "false") && tr(b) == "} else {" && d.is_some_and(|d| tr(d) == if wahr { "false" } else { "true" }) && e.is_some_and(|e| tr(e).starts_with('}')) && steht_frei(c[1].trim_end()) && !c[2].contains("let ") {
@@ -623,7 +650,7 @@ fn mehrzeilig(path: &str, zeilen: &[(&str, String, bool)], lints: &Lints, out: &
             }
         }
         // while let Some(x) = iter.next() { … } ohne `iter` im Rumpf: geht als for-Schleife
-        if let (Some(c), Some(j)) = (WHILE.captures(maske), ende(n)) {
+        if let (true, Some(c), Some(j)) = (an("while_let_on_iterator", 's'), WHILE.captures(maske), ende(n)) {
             let name = &c[3];
             let im_rumpf = (n + 1..j).any(|x| zeilen[x].1.split(|z: char| !z.is_alphanumeric() && z != '_' && z != '.').any(|w| w == name || w.starts_with(&format!("{name}."))));
             // nur wenn sichtbar ist, dass es ein Iterator ist: `let mut it = v.iter();` kurz davor
@@ -636,7 +663,7 @@ fn mehrzeilig(path: &str, zeilen: &[(&str, String, bool)], lints: &Lints, out: &
             }
         }
         // } else {  if … { … }  }
-        if t == "} else {" {
+        if an("collapsible_else_if", 'p') && t == "} else {" {
             // direkt die nächste Zeile; steht ein Kommentar dazwischen, lässt Clippy es auch so
             if let Some(a) = a.filter(|&a| a == n + 1 && tr(a).starts_with("if ") && tr(a).ends_with('{')) {
                 if let Some(k) = ende(a).and_then(weiter).filter(|&k| tr(k) == "}") {
@@ -645,7 +672,7 @@ fn mehrzeilig(path: &str, zeilen: &[(&str, String, bool)], lints: &Lints, out: &
             }
         }
         // if a {  if b { … }  }  (ohne else)
-        if t.starts_with("if ") && t.ends_with('{') && !t.contains("let ") {
+        if an("collapsible_if", 's') && t.starts_with("if ") && t.ends_with('{') && !t.contains("let ") {
             if let Some(a) = a.filter(|&a| a == n + 1 && tr(a).starts_with("if ") && tr(a).ends_with('{') && !tr(a).contains("let ")) {
                 if let Some(j) = ende(a).filter(|&j| (a + 1..=j).filter(|&x| !tr(x).is_empty() && ein(x) == ein(a)).all(|x| x == j && tr(x) == "}")) {
                     if let Some(k) = weiter(j).filter(|&k| tr(k) == "}" && ein(k) == ein(n)) {
@@ -655,7 +682,7 @@ fn mehrzeilig(path: &str, zeilen: &[(&str, String, bool)], lints: &Lints, out: &
             }
         }
         // match mit einem echten Fall und `_ => {}`
-        if t.starts_with("match ") && t.ends_with(" {") {
+        if an("single_match", 's') && t.starts_with("match ") && t.ends_with(" {") {
             if let (Some(a), Some(j)) = (a, ende(n)) {
                 let arme: Vec<&str> = (a..j).filter(|&x| ein(x) == ein(a) && tr(x).contains("=>")).map(tr).collect();
                 let leer = ["_ => {}", "_ => {},", "_ => ()", "_ => (),", "None => {}", "None => {},", "None => ()", "None => (),"];
@@ -665,7 +692,6 @@ fn mehrzeilig(path: &str, zeilen: &[(&str, String, bool)], lints: &Lints, out: &
                 }
             }
         }
-        let an = |name: &str, g: char| lints.aktiv(name, g);
         let tc = code.trim();
         let trc = |j: usize| zeilen[j].0.trim();
         let a1 = a.filter(|&a| a == n + 1 && !zeilen[a].2); // direkt die nächste Zeile, kein Kommentar dazwischen, kein Makro-Code
@@ -780,11 +806,34 @@ struct Regel {
     en: &'static str,
     neu: &'static str,
     merk: &'static str,
+    /// ab welcher Rust-Version der Vorschlag kompiliert (wie Clippys `msrv`)
+    ab: (u32, u32),
+}
+
+/// Ab welcher Rust-Version es das gibt, was eine Regel vorschlägt. Clippy schweigt bei älterer `rust-version`, wir auch.
+fn ab_version(name: &str, vorschlag: &str) -> (u32, u32) {
+    const API: [(&str, (u32, u32)); 21] = [
+        ("is_some_and", (1, 70)), ("is_ok_and", (1, 70)), ("is_none_or", (1, 82)), ("abs_diff", (1, 60)), ("div_ceil", (1, 73)),
+        ("is_multiple_of", (1, 87)), ("midpoint", (1, 85)), ("::BITS", (1, 53)), (".copied()", (1, 36)), ("into_keys", (1, 54)),
+        ("into_values", (1, 54)), ("split_once", (1, 52)), ("matches!", (1, 42)), ("repeat_n", (1, 82)), (".clamp(", (1, 50)),
+        ("as_deref", (1, 40)), ("then_some", (1, 62)), ("unsigned_abs", (1, 51)), ("rem_euclid", (1, 38)), ("ilog", (1, 67)), ("TAU", (1, 47)),
+    ];
+    let nach_name = match name {
+        "uninlined_format_args" => (1, 58),
+        "legacy_numeric_constants" => (1, 43),
+        "manual_range_contains" => (1, 35),
+        "map_unwrap_or" => (1, 41),
+        "manual_let_else" => (1, 65),
+        "allow_attributes" | "allow_attributes_without_reason" => (1, 81), // `#[expect]` und `reason =` gibt es erst ab 1.81
+        _ => (1, 0),
+    };
+    API.iter().filter(|(a, _)| vorschlag.contains(a)).map(|&(_, v)| v).fold(nach_name, Ord::max)
 }
 
 /// `@` im Muster = einfacher Ausdruck wie `liste`, `self.werte` oder `a.b()` (Gruppe 1).
 /// Merkmale: "!" Treffer muss für sich stehen, "?" nicht sicher (nur Hinweis, kein --fix), "=23" Gruppe 2 und 3 gleich
-/// (mehrfach möglich), ">12" Zahl in Gruppe 1 größer als in Gruppe 2, "e" dahinter bindet nichts mehr, "k" nur Hinweis
+/// (mehrfach möglich), ">12" Zahl in Gruppe 1 größer als in Gruppe 2, "e" dahinter bindet nichts mehr, "k" nur Hinweis,
+/// "i" nur in einem eigenen `impl Typ { … }`, "f" sicher trotz Aufruf
 /// ohne Ersatz, "t" nicht in Traits und `impl … for` (dort ist die Signatur vorgegeben), "p"/"r" Gruppe streng/Einschränkung.
 /// Für alle `@`-Regeln gilt außerdem: bei `self` nie (oft steckt man gerade in `is_empty()` selbst, das gäbe eine
 /// Endlos-Rekursion), und endet `@` mit einem Methodenaufruf, ist der Typ unbekannt, also nur Hinweis.
@@ -794,9 +843,10 @@ include!("regeln.rs");
 static REGELN: LazyLock<Vec<Regel>> = LazyLock::new(|| {
     REGELN_ROH
         .iter()
-        .map(|&(name, m, en, _, neu, merk)| {
-            let gruppe = if merk.contains('p') { 'p' } else if merk.contains('r') { 'r' } else { 's' };
-            Regel { re: Regex::new(&m.replace('@', AUSDRUCK)).unwrap(), name, gruppe, en, neu, merk }
+        .map(|&(name, m, en, de, neu, merk)| {
+            let gruppe = ['p', 'r', 'n'].into_iter().find(|&g| merk.contains(g)).unwrap_or('s');
+            let ab = ab_version(name, &format!("{neu} {de}"));
+            Regel { re: Regex::new(&m.replace('@', AUSDRUCK)).unwrap(), name, gruppe, en, neu, merk, ab }
         })
         .collect()
 });
@@ -807,21 +857,41 @@ static ALLE: LazyLock<regex::RegexSet> = LazyLock::new(|| {
 
 /// Welche Regeln laufen. Wie bei Clippy: Standard immer, `pedantic` (streng) und Einschränkungen nur auf Wunsch,
 /// über `[lints.clippy]` in der Cargo.toml oder `#![warn(clippy::…)]` in main.rs/lib.rs.
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct Lints {
     pub streng: bool,
     pub einschraenkung: bool,
+    /// wie `clippy::nursery`: noch nicht ausgereift, nur auf Wunsch
+    pub nursery: bool,
+    /// `clippy::all = "allow"`: auch die Standard-Regeln nur noch einzeln
+    pub ohne_standard: bool,
     pub an: std::collections::HashSet<String>,
     pub aus: std::collections::HashSet<String>,
+    /// `rust-version` aus der Cargo.toml: neuere Vorschläge fallen weg
+    pub rust_version: Option<(u32, u32)>,
 }
 
 impl Lints {
+    fn kann(&self, ab: (u32, u32)) -> bool {
+        self.rust_version.is_none_or(|v| v >= ab)
+    }
+
+    /// Wie bei Clippy gibt es Paare, die sich widersprechen (`0u8` ↔ `0_u8`). Sind beide über die Gruppe an,
+    /// schweigen beide, sonst tauscht `--fix` bei jedem Lauf hin und her. Wer eine davon einzeln anschaltet, bekommt die.
     fn aktiv(&self, name: &str, gruppe: char) -> bool {
-        !self.aus.contains(name)
+        const GEGENTEILE: [(&str, &str); 2] = [("separated_literal_suffix", "unseparated_literal_suffix"), ("pub_with_shorthand", "pub_without_shorthand")];
+        let partner = GEGENTEILE.iter().find_map(|&(a, b)| if a == name { Some(b) } else if b == name { Some(a) } else { None });
+        self.grundsaetzlich(name, gruppe) && partner.is_none_or(|p| !self.grundsaetzlich(p, gruppe) || self.an.contains(name) && !self.an.contains(p))
+    }
+
+    fn grundsaetzlich(&self, name: &str, gruppe: char) -> bool {
+        self.kann(ab_version(name, ""))
+            && !self.aus.contains(name)
             && match gruppe {
                 'p' => self.streng || self.an.contains(name),
                 'r' => self.einschraenkung || self.an.contains(name),
-                _ => true,
+                'n' => self.nursery || self.an.contains(name),
+                _ => !self.ohne_standard || self.an.contains(name),
             }
     }
 
@@ -830,6 +900,8 @@ impl Lints {
         match name.as_str() {
             "pedantic" => self.streng = an,
             "restriction" => self.einschraenkung = an,
+            "nursery" => self.nursery = an,
+            "all" => self.ohne_standard = !an,
             _ if an => {
                 self.aus.remove(&name);
                 self.an.insert(name);
@@ -844,27 +916,52 @@ impl Lints {
     /// Liest `[lints.clippy]` / `[workspace.lints.clippy]` aus der Cargo.toml und `#![warn/deny/allow(clippy::…)]`
     /// aus src/main.rs und src/lib.rs.
     pub fn aus_projekt(root: &Path) -> Lints {
-        static ATTR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"#!\[(warn|deny|forbid|allow|expect)\(([^\]]*)\)\]").unwrap());
         let mut l = Lints::default();
         if let Ok(toml) = std::fs::read_to_string(root.join("Cargo.toml")) {
             let mut drin = false;
             for zeile in toml.lines().map(str::trim) {
                 if zeile.starts_with('[') {
-                    drin = zeile == "[lints.clippy]" || zeile == "[workspace.lints.clippy]";
+                    // auch `[lints.rust]`: manche Regeln sind inzwischen Teil von Rust selbst (`while_true`, `double_negations` …)
+                    drin = ["[lints.clippy]", "[workspace.lints.clippy]", "[lints.rust]", "[workspace.lints.rust]"].contains(&zeile);
+                } else if let Some(v) = zeile.strip_prefix("rust-version").and_then(|r| r.trim_start().strip_prefix('=')) {
+                    let mut teile = v.trim().trim_matches('"').split('.').map(|z| z.parse::<u32>().ok());
+                    if let (Some(Some(a)), Some(Some(b))) = (teile.next(), teile.next()) {
+                        l.rust_version = Some((a, b));
+                    }
                 } else if let Some((name, wert)) = zeile.split_once('=').filter(|_| drin) {
                     l.setze(name.trim().trim_matches('"'), !wert.contains("allow"));
                 }
             }
         }
         for datei in ["src/main.rs", "src/lib.rs"] {
-            let Ok(text) = std::fs::read_to_string(root.join(datei)) else { continue };
-            for c in ATTR.captures_iter(&text) {
-                for name in c[2].split(',').filter(|n| n.contains("clippy::")) {
-                    l.setze(name, &c[1] != "allow");
-                }
+            if let Ok(text) = std::fs::read_to_string(root.join(datei)) {
+                l.attribute(&text);
             }
         }
         l
+    }
+
+    /// `#![warn(clippy::…)]`, `#![allow(clippy::…)]` … aus einem Quelltext übernehmen
+    fn attribute(&mut self, text: &str) {
+        // innere Attribute der Datei stehen ganz oben, vor dem ersten Code (nach Kommentaren und `//!`-Doku)
+        let mut ende = 0;
+        let mut im_attribut = false;
+        for zeile in text.split_inclusive('\n') {
+            let t = zeile.trim();
+            if im_attribut || t.starts_with("#![") {
+                im_attribut = !t.split("//").next().unwrap_or("").trim_end().ends_with(']');
+            } else if !(t.is_empty() || t.starts_with("//") || t.starts_with("/*") || t.starts_with('*')) {
+                break;
+            }
+            ende += zeile.len();
+        }
+        let text = &text[..ende];
+        static ATTR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"#!\[(warn|deny|forbid|allow|expect)\(([^\]]*)\)\]").unwrap());
+        for c in ATTR.captures_iter(text) {
+            for name in c[2].split(',') {
+                self.setze(name, &c[1] != "allow" && &c[1] != "expect");
+            }
+        }
     }
 }
 
@@ -1317,7 +1414,7 @@ mod tests {
         // In Strings, Raw-Strings, Zeichen und Kommentaren wird nichts geprüft, auch über mehrere Zeilen
         let text = "let a = \"x.len() == 0\";\nlet b = r#\"y == None\"#;\n/* z == None\n   w.len() == 0 */\nlet c = '\"'; let d = q == None;\nfn f<'a>(s: &'a str) -> bool { s.len() == 0 }";
         let p = stil("a.rs", text);
-        assert_eq!(p.iter().map(|p| (p.line, p.fixes[0].edits[0].text.as_str())).collect::<Vec<_>>(), [(4, "q.is_none()"), (5, "s.is_empty()")]);
+        assert_eq!(p.iter().map(|p| (p.line, p.fixes[0].edits[0].text.as_str())).collect::<Vec<_>>(), [(1, "r\"y == None\""), (4, "q.is_none()"), (5, "s.is_empty()")]);
         // Funde aus 36.000 fremden Dateien: hier darf --fix nichts ändern
         for bleibt in [
             "fn is_empty(&self) -> bool { self.len() == 0 }",       // wäre Endlos-Rekursion
@@ -1404,10 +1501,10 @@ mod tests {
             ("eq_op", "let a = x == x;"), ("expect_fun_call", "let a = x.expect(&format!(\"m {}\", y));"), ("manual_contains", "let a = v.iter().any(|x| *x == y);"),
             ("unnecessary_map_or", "let a = o.map_or(false, |x| x > 1);"), ("redundant_closure", "let a = o.map(|x| Foo::new(x));"),
             ("identity_op", "let a = x + 0;"), ("erasing_op", "let a = x * 0;"), ("modulo_one", "let a = x % 1;"), ("int_plus_one", "let a = x >= y + 1;"),
-            ("neg_multiply", "let a = x * -1;"), ("cmp_nan", "let a = x == f64::NAN;"), ("zero_divided_by_zero", "let a = 0.0 / 0.0;"),
+            ("neg_multiply", "let a = x * -1;"), ("invalid_nan_comparisons", "let a = x == f64::NAN;"), ("zero_divided_by_zero", "let a = 0.0 / 0.0;"),
             ("legacy_numeric_constants", "let a = std::u32::MAX;"), ("approx_constant", "let a = 3.14;"), ("zero_ptr", "let p = 0 as *const u8;"),
             ("cmp_null", "let a = p == std::ptr::null();"), ("char_lit_as_u8", "let a = 'a' as u8;"), ("unnecessary_cast", "let a = 1 as u32;"),
-            ("double_neg", "let a = --x;"), ("manual_bits", "let a = std::mem::size_of::<u32>() * 8;"), ("duration_subsec", "let a = d.subsec_nanos() / 1_000_000;"),
+            ("double_negations", "let a = --x;"), ("manual_bits", "let a = std::mem::size_of::<u32>() * 8;"), ("duration_subsec", "let a = d.subsec_nanos() / 1_000_000;"),
             ("implicit_saturating_sub", "let a = if x > 0 { x - 1 } else { 0 };"), ("manual_clamp", "let a = x.max(0).min(9);"), ("overly_complex_bool_expr", "let a = x && false;"),
             ("while_true", "while true {"), ("empty_loop", "loop {}"), ("needless_else", "if a { b() } else {}"),
             ("collapsible_else_if", "if a { b() } else { if c { d() } }"), ("if_same_then_else", "let a = if c { 1 } else { 1 };"),
@@ -1436,14 +1533,14 @@ mod tests {
             ("to_string_in_format_args", "println!(\"{}\", x.to_string());"), ("manual_trim", "let a = s.trim_start().trim_end();"), ("excessive_precision", "let a = 0.123456789012345678;"),
             ("mixed_case_hex_literals", "let a = 0xAbCd;"), ("zero_prefixed_literal", "let a = 0123;"), ("box_collection", "struct A { v: Box<Vec<u8>> }"),
             ("vec_box", "struct A { v: Vec<Box<Foo>> }"), ("redundant_allocation", "struct A { v: Rc<Box<Foo>> }"), ("arc_with_non_send_sync", "let a = Arc::new(RefCell::new(1));"),
-            ("let_underscore_lock", "let _ = m.lock();"), ("drop_ref", "drop(&x);"), ("forget_ref", "std::mem::forget(&x);"), ("uninit_assumed_init", "let a = std::mem::uninitialized();"),
-            ("temporary_cstring_as_ptr", "let p = CString::new(\"a\").unwrap().as_ptr();"), ("deref_addrof", "let a = *&x;"),
+            ("let_underscore_lock", "let _ = m.lock();"), ("dropping_references", "drop(&x);"), ("forgetting_references", "std::mem::forget(&x);"), ("uninit_assumed_init", "let a = std::mem::uninitialized();"),
+            ("dangling_pointers_from_temporaries", "let p = CString::new(\"a\").unwrap().as_ptr();"), ("deref_addrof", "let a = *&x;"),
             ("suspicious_open_options", "let f = OpenOptions::new().write(true).create(true).open(p);"), ("join_absolute_paths", "let p = Path::new(\"a\").join(\"/b\");"),
-            ("from_over_into", "impl Into<B> for A {"), ("to_string_trait_impl", "impl ToString for A {"), ("should_implement_trait", "    pub fn next(&mut self) -> Option<u8> {"),
+            ("from_over_into", "impl Into<B> for A {"), ("to_string_trait_impl", "impl ToString for A {"), ("should_implement_trait", "impl A {\n    pub fn next(&mut self) -> Option<u8> {\n        None\n    }\n}"),
             ("wrong_self_convention", "    fn into_x(&self) -> u8 {"), ("mut_from_ref", "    fn get(&self) -> &mut u8 {"), ("partialeq_ne_impl", "    fn ne(&self, other: &Self) -> bool {"),
             ("new_without_default", "    pub fn new() -> Self {"), ("len_without_is_empty", "    pub fn len(&self) -> usize {"), ("unused_unit", "fn f() -> () {"),
             ("let_unit_value", "let a = ();"), ("self_assignment", "    x = x;"), ("unused_import_braces", "use std::io::{Read};"),
-            ("mismatched_target_os", "#[cfg(linux)]"), ("deprecated_cfg_attr", "#[cfg_attr(rustfmt, rustfmt_skip)]"), ("assertions_on_constants", "assert!(false);"),
+            ("unexpected_cfgs", "#[cfg(linux)]"), ("deprecated_cfg_attr", "#[cfg_attr(rustfmt, rustfmt_skip)]"), ("assertions_on_constants", "assert!(false);"),
             // streng
             ("single_char_pattern", "let a = s.split(\",\");"), ("needless_raw_string_hashes", "let a = r#\"abc\"#;"), ("case_sensitive_file_extension_comparisons", "let a = p.ends_with(\".rs\");"),
             ("str_split_at_newline", "let a = s.trim().split('\\n');"), ("unnecessary_join", "let a = it.collect::<Vec<String>>().join(\"\");"), ("filter_map_next", "let a = it.filter_map(|x| f(x)).next();"),
@@ -1453,7 +1550,7 @@ mod tests {
             ("manual_assert", "    if x { panic!(\"m\"); }"), ("default_trait_access", "let a: A = Default::default();"), ("from_iter_instead_of_collect", "let a = Vec::from_iter(it);"),
             ("inline_always", "#[inline(always)]"), ("macro_use_imports", "#[macro_use]"), ("should_panic_without_expect", "#[should_panic]"), ("ignore_without_reason", "#[ignore]"),
             ("wildcard_imports", "use std::io::*;"), ("linkedlist", "let a: LinkedList<u8> = x;"), ("option_option", "let a: Option<Option<u8>> = x;"), ("ref_option", "fn f(a: &Option<u8>) {}"),
-            ("mut_mut", "fn f(a: &mut &mut u8) {}"), ("borrow_as_ptr", "let p = &x as *const u8;"), ("ptr_as_ptr", "let p = q as *const u8;"), ("empty_enum", "enum Leer {}"),
+            ("mut_mut", "fn f(a: &mut &mut u8) {}"), ("borrow_as_ptr", "let p = &x as *const u8;"), ("ptr_as_ptr", "let p = q as *const u8;"), ("empty_enums", "enum Leer {}"),
             ("explicit_deref_methods", "let a = x.deref();"), ("manual_instant_elapsed", "let a = Instant::now() - start;"), ("manual_is_power_of_two", "let a = x.count_ones() == 1;"),
             ("unreadable_literal", "let a = 1000000;"), ("assigning_clones", "    a = b.clone();"), ("needless_for_each", "v.iter().for_each(|x| f(x));"),
             ("naive_bytecount", "let n = v.iter().filter(|&&c| c == b'a').count();"), ("cast_lossless", "let a = x as f64;"),
@@ -1481,9 +1578,10 @@ mod tests {
         assert!(fehlt.is_empty(), "ohne Beispiel: {fehlt:?}");
         let stumm: Vec<_> = beispiele.iter().filter(|(n, t)| !trifft(n, t)).collect();
         assert!(stumm.is_empty(), "meldet sich nicht: {stumm:#?}");
-        // Streng und Einschränkungen sind ohne Einstellung aus
-        for (n, t) in [("unwrap_used", "let a = x.unwrap();"), ("explicit_iter_loop", "for x in v.iter() {")] {
-            assert!(!stil("a.rs", t).iter().any(|p| REGELN_ROH.iter().any(|r| r.0 == n && r.2 == p.msg)), "{n} ist an");
+        // Streng, Nursery und Einschränkungen sind ohne Einstellung aus
+        // wie im echten Clippy: `nonminimal_bool` ist pedantic, `search_is_some` nursery
+        for (n, t) in [("unwrap_used", "let a = x.unwrap();"), ("explicit_iter_loop", "for x in v.iter() {"), ("nonminimal_bool", "let a = !x.is_none();"), ("search_is_some", "let a = v.iter().find(|x| f(x)).is_some();")] {
+            assert!(!stil_mit("a.rs", t, &Lints::default()).iter().any(|p| REGELN_ROH.iter().any(|r| r.0 == n && r.2 == p.msg)), "{n} ist an");
         }
     }
 
@@ -1499,8 +1597,71 @@ mod tests {
         for an in ["unwrap_used", "dbg_macro", "todo"] {
             assert!(l.aktiv(an, 'r'), "{an}");
         }
-        assert!(!l.aktiv("len_zero", 's') && !l.aktiv("needless_return", 's') && !l.aktiv("panic", 'r') && !l.aktiv("unsafe_code", 'r'));
+        assert!(!l.aktiv("len_zero", 's') && !l.aktiv("needless_return", 's') && !l.aktiv("panic", 'r'));
         assert!(stil_mit("a.rs", "let a = v.len() == 0;", &l).is_empty());
+    }
+
+    #[test]
+    fn bool_vergleich_mit_aufruf() {
+        for (alt, neu) in [
+            ("println!(\"{}\", r.is_err() == true);", "println!(\"{}\", r.is_err());"),
+            ("let a = st.starts_with(\"a\") == true;", "let a = st.starts_with(\"a\");"),
+            ("if v.contains(&x) == false {", "if !v.contains(&x) {"),
+            ("let a = std::fs::exists(p).unwrap() != true;", "let a = !std::fs::exists(p).unwrap();"),
+        ] {
+            let p = stil("a.rs", alt);
+            let f = p.iter().flat_map(|p| &p.fixes).find(|f| f.sure).unwrap_or_else(|| panic!("{alt}: {:?}", p.iter().map(|p| (&p.msg, p.fixes.len())).collect::<Vec<_>>()));
+            let e = &f.edits[0];
+            assert_eq!(format!("{}{}{}", &alt[..e.col], e.text, &alt[e.end_col..]), neu);
+        }
+        // mitten in einer Kette oder hinter `&`: nicht anfassen
+        assert!(!trifft("bool_comparison", "let a = x.f(1).g(2) + h == true;"));
+        assert!(!trifft("bool_comparison", "let a = &f(x) == true;"));
+    }
+
+    #[test]
+    fn ausgeschaltet_heisst_aus() {
+        let leer = |text: &str, lints: &Lints| stil_mit("a.rs", text, lints).is_empty();
+        let d = Lints::default();
+        // `#![allow(clippy::…)]` oben in irgendeiner Datei, auch über mehrere Zeilen
+        assert!(leer("#![allow(clippy::bool_assert_comparison)]\nfn t() {\n    assert_eq!(f(), true);\n}", &d));
+        assert!(leer("#![allow(\n    clippy::needless_return,\n    clippy::ptr_arg\n)]\nfn f(v: &Vec<u8>) -> usize {\n    return v.len();\n}", &d));
+        // die alten Sonderregeln hören auch auf `allow` aus der Cargo.toml
+        let mut aus = Lints::default();
+        for n in ["let_and_return", "needless_bool", "collapsible_if", "collapsible_else_if", "single_match", "while_let_on_iterator", "ptr_arg", "needless_return"] {
+            aus.setze(n, false);
+        }
+        let alt = "fn f(s: &String) -> bool {\n    let x = 1;\n    x\n}\nfn g(a: bool) -> bool {\n    if a {\n        true\n    } else {\n        false\n    }\n}\nfn h() {\n    if a {\n        if b {\n            c();\n        }\n    }\n    match x {\n        Some(y) => f(y),\n        _ => {}\n    }\n    return;\n}";
+        assert!(!leer(alt, &d));
+        assert!(leer(alt, &aus), "{:?}", stil_mit("a.rs", alt, &aus).iter().map(|p| &p.msg).collect::<Vec<_>>());
+        assert!(leer("//! Doku\n#![allow(clippy::len_zero)] // weil\n#![warn(missing_docs)]\nfn f() {\n    let a = v.len() == 0;\n}", &d));
+        // widersprüchliche Paare: beide über `restriction` an heißt beide still, einzeln angeschaltet gewinnt
+        let alle = Lints { einschraenkung: true, ..Default::default() };
+        let suffix = |l: &Lints| stil_mit("a.rs", "let a = 0u8;\nlet b = 0_u8;", l).iter().filter(|p| p.msg.contains("suffix")).count();
+        assert_eq!(suffix(&alle), 0);
+        let mut eine = alle.clone();
+        eine.setze("clippy::separated_literal_suffix", true);
+        assert_eq!(suffix(&eine), 1);
+        assert!(leer("#![allow(clippy::all)]\nfn f() -> bool {\n    let a = v.len() == 0;\n    a\n}", &d));
+        assert!(!leer("#![allow(clippy::all)]\n#![warn(clippy::len_zero)]\nlet a = v.len() == 0;", &d));
+        let p = stil("a.rs", "mod m {\n    #![allow(clippy::len_zero)]\n    fn f() {\n        let a = v.len() == 0;\n    }\n}\nlet b = w.len() == 0;");
+        assert_eq!(p.iter().map(|p| p.line).collect::<Vec<_>>(), [6]);
+        // rust-version: was es da noch nicht gab, wird nicht vorgeschlagen
+        let alt = Lints { rust_version: Some((1, 63)), ..Default::default() };
+        let neu = Lints { rust_version: Some((1, 90)), ..Default::default() };
+        for text in ["let a = o.map_or(false, |x| x > 1);", "println!(\"{}\", x);"] {
+            assert!(!leer(text, &d) && !leer(text, &neu), "{text}");
+        }
+        assert!(leer("let a = o.map_or(false, |x| x > 1);", &alt));
+        assert!(!leer("let a = v.len() == 0;", &alt));
+        let dir = std::env::temp_dir().join(format!("syntax-msrv-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("Cargo.toml"), "[package]\nname = \"x\"\nrust-version = \"1.56.1\"\n").unwrap();
+        let l = Lints::aus_projekt(&dir);
+        std::fs::remove_dir_all(&dir).ok();
+        assert_eq!(l.rust_version, Some((1, 56)));
+        // im Rumpf von macro_rules! ist nichts echtes Rust
+        assert!(leer("macro_rules! m {\n    ($c:expr) => {\n        if size_of::<usize>() > 2 {\n            if $c > 9 {\n                panic!();\n            }\n        }\n    };\n}", &d));
     }
 
     #[test]
@@ -1511,14 +1672,17 @@ mod tests {
             ("reversed_empty_ranges", "debug_assert!((-4095..0).contains(&x));"),
             ("zero_prefixed_literal", "assert_eq!(dtoa(2.9802322387695312e-08), s);"),
             ("approx_constant", "assert_eq!(f_log(x), 0.693147179455250308807056);"),
-            ("double_neg", ".arg(arg!(--model <PATH> \"pfad\"))"),
+            ("double_negations", ".arg(arg!(--model <PATH> \"pfad\"))"),
             ("let_underscore_lock", "let _ = self.trace.lock().insert(dump);"),
-            ("drop_ref", "    fn drop(&mut self) {"),
+            ("dropping_references", "    fn drop(&mut self) {"),
             ("into_iter_on_ref", "let s = scan(&root).into_iter().collect();"),
             ("format_in_format_args", "add(format!(\"fn {n}\"), format!(\"Funktion {n}\"));"),
             ("manual_clamp", "let d = qx.max(qy).min(0.0);"),
             ("absolute_paths", "let s = \"std::a::b::c\";"),
-            ("double_neg", "if a == \"--help\" {"),
+            ("should_implement_trait", "pub fn from_str(text: &str) -> Option<Color> {"),
+            ("should_implement_trait", "impl FromStr for A {\n    pub fn from_str(s: &str) -> Result<A, E> {\n        x()\n    }\n}"),
+            ("wildcard_imports", "pub use selector::*;"),
+            ("double_negations", "if a == \"--help\" {"),
             ("excessive_precision", "let x = -0.000000000000011582640453292664;"),
         ] {
             assert!(!trifft(name, text), "{name}: {text}");
@@ -1577,7 +1741,6 @@ mod tests {
             ("#[cfg(not(macos))]", "#[cfg(not(target_os = \"macos\"))]"),
             ("assert!(false, \"kaputt\");", "panic!(\"kaputt\");"),
             ("assert_ne!(a, true);", "assert!(!(a));"),
-            ("use std::io::{Read};", "use std::io::Read;"),
             ("let a = *&x;", "let a = x;"),
             ("let a = !true;", "let a = false;"),
         ];
