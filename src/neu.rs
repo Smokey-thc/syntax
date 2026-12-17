@@ -161,6 +161,12 @@ pub fn projekt(out: &mut Vec<Problem>, texte: &[(String, String)]) {
             m if m.starts_with("approximate value of") => genug_stellen(treffer, m),
             // `.len()` gibt es nur bei echten Sammlungen, nicht bei jedem Typ mit `.iter()`
             m if m.starts_with("called `.iter().count()`") || m.starts_with("called `.into_iter().count()`") => typen.ist(name_davor(zeile, von), &MIT_LEN) == Some(true),
+            // `.get(n)` gibt es bei Vec, Slice und VecDeque, nicht bei jedem Typ mit `.iter()`
+            m if m.starts_with("called `.iter().nth()`") || m.starts_with("called `.iter_mut().nth()`") => typen.ist(name_davor(zeile, von), &["Vec", "[", "VecDeque"]) == Some(true),
+            "called `.bytes().nth()` on a `str`" => typen.ist(name_davor(zeile, von), &["str", "String"]) != Some(false),
+            // `a.append(&mut b)` gibt es nur bei Vec und VecDeque
+            // nur das Ziel prüfen: die Quelle kommt oft aus einem `match`-Muster, kurze Namen wie `x` stehen im Projekt mit vielen Typen
+            "use of `extend` instead of `append` for adding the full range of a second vector" => typen.ist(name_davor(zeile, von), &["Vec", "VecDeque"]) != Some(false),
             // `.bytes()` von `io::Read` (Datei, Puffer …) liefert Ergebnisse, kein `.len()`
             "using long and hard to read `.bytes().count()`" => typen.ist(name_davor(zeile, von), &["str", "String"]) != Some(false),
             _ => true,
@@ -294,6 +300,10 @@ mod tests {
         assert!(!hat("fn f(baum: &Baum) {\n    let n = baum.iter().count();\n}\n", "", "iter().count()"));
         assert!(!hat("fn f(datei: File) {\n    let n = datei.bytes().count();\n}\n", "", "bytes().count()"));
         assert!(hat("fn f(s: &str) {\n    let n = s.bytes().count();\n}\n", "", "bytes().count()"));
+        assert!(hat("fn f(v: Vec<u8>) {\n    let n = v.iter().nth(2);\n}\n", "", "iter().nth()"));
+        assert!(!hat("fn f(set: Menge) {\n    let n = set.iter().nth(2);\n}\n", "", "iter().nth()"));
+        assert!(hat("fn f(mut a: Vec<u8>, mut b: Vec<u8>) {\n    a.extend(b.drain(..));\n}\n", "", "instead of `append`"));
+        assert!(!hat("fn f(mut a: HashSet<u8>, mut b: Vec<u8>) {\n    a.extend(b.drain(..));\n}\n", "", "instead of `append`"));
         assert!(!hat("fn f(m: &serde_json::Map<String, Value>) {\n    for (_, x) in m {\n        g(x);\n    }\n}\n", "", "map's values"));
     }
 
