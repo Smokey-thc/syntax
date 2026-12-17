@@ -319,11 +319,12 @@ pub fn cargo_check(root: PathBuf, clippy: bool, tx: Sender<Msg>, wake: Wake) {
 /// Eigene Stil-Regeln über alle .rs-Dateien, wenn Clippy nicht läuft.
 fn own_style(root: &Path) -> Vec<Problem> {
     let mut out = Vec::new();
+    let lints = crate::analyse::Lints::aus_projekt(root);
     for (path, _) in scan(root) {
         let Ok(rel) = path.strip_prefix(root) else { continue };
         if path.extension().is_some_and(|e| e == "rs") {
             if let Some((text, _)) = read_text(&path) {
-                out.extend(crate::analyse::stil(&rel.to_string_lossy().replace('\\', "/"), &text));
+                out.extend(crate::analyse::stil_mit(&rel.to_string_lossy().replace('\\', "/"), &text, &lints));
             }
         }
     }

@@ -124,7 +124,7 @@ fn main() {
 /// "src/main.rs:12" oder "src/main.rs:10-20": jede Zeile mit ihren Hinweisen, bei mehreren Zeilen dazu ein Satz zum Block.
 fn erklaeren(ziel: &str, db: &Path) -> Result<String, String> {
     let (datei, bereich) = ziel.rsplit_once(':').ok_or("Format: datei:zeile oder datei:von-bis")?;
-    let zahl = |s: &str| s.trim().parse::<usize>().ok().filter(|&n| n > 0).ok_or(format!("keine Zeilennummer: {s}"));
+    let zahl = |s: &str| s.trim().parse::<usize>().ok().filter(|&n| n > 0).ok_or_else(|| format!("keine Zeilennummer: {s}"));
     let (von, bis) = match bereich.split_once('-') {
         Some((a, b)) => (zahl(a)?, zahl(b)?),
         None => (zahl(bereich)?, zahl(bereich)?),

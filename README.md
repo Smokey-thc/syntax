@@ -90,7 +90,18 @@ syntax-check erneut, bis "Keine Probleme." kommt.
 
 ## Selbst bauen
 
-Du brauchst nur [Rust](https://rustup.rs). Clippy ist nicht nötig: Syntax prüft über 75 Stil-Regeln selbst, auch über mehrere Zeilen, die meisten mit Korrektur per Klick: `.len() == 0` → `.is_empty()`, `== true`, `== None`, `if … { true } else { false }`, `.filter(…).next()` → `.find(…)`, `.map(|x| *x)` → `.copied()`, `x = x + 1` → `x += 1`, `print!("…\n")` → `println!`, unnötiges `return`, `&String`/`&Vec`/`&Box` als Parameter, `P { x: x }` → `P { x }`, `x >= a && x < b` → `(a..b).contains(&x)`, `let x = …; x`, `else { if … }`, `match` mit nur einem Fall und mehr. Code mit `#[allow(clippy::…)]` und Makro-Code bleiben in Ruhe. Wer Clippy installiert hat, kann es in den Einstellungen zuschalten.
+Du brauchst nur [Rust](https://rustup.rs). Clippy ist nicht nötig: Syntax prüft selbst **485 Stil-Regeln zu 275 Clippy-Lints**, auch über mehrere Zeilen, die meisten mit Korrektur per Klick: `.len() == 0` → `.is_empty()`, `== true`, `== None`, `if … { true } else { false }`, `.filter(…).next()` → `.find(…)`, `x + 0`, `x * -1` → `-x`, `std::u32::MAX` → `u32::MAX`, `3.14` → `PI`, `.unwrap_or_else(|| 0)` → `.unwrap_or(0)`, `.and_then(|x| Some(…))` → `.map(…)`, `match x { A => true, _ => false }` → `matches!`, `c >= 'a' && c <= 'z'` → `.is_ascii_lowercase()`, `println!("{}", x)` → `println!("{x}")`, `#[cfg(linux)]` → `#[cfg(target_os = "linux")]`, unnötiges `return`, `&String`/`&Vec` als Parameter, `let t = a; a = b; b = t;` → `std::mem::swap`, `let x; x = 5;` → `let x = 5;` und vieles mehr. Code mit `#[allow(clippy::…)]` und Makro-Code bleiben in Ruhe. Wer Clippy installiert hat, kann es in den Einstellungen zuschalten.
+
+Wie bei Clippy gibt es drei Gruppen. **Standard** ist immer an. **Streng** (wie `clippy::pedantic`) und **Einschränkungen** (wie `clippy::restriction`, z. B. „kein `unwrap()`“, „kein `println!`“) schaltest du in der `Cargo.toml` zu, genau wie bei Clippy:
+
+```toml
+[lints.clippy]
+pedantic = "warn"      # alle strengen Regeln
+unwrap_used = "warn"   # einzelne Einschränkung
+len_zero = "allow"     # eine Regel ausschalten
+```
+
+`#![warn(clippy::…)]` und `#![allow(clippy::…)]` in `src/main.rs` oder `src/lib.rs` gehen auch.
 
 ```sh
 git clone https://github.com/Smokey-thc/syntax.git
@@ -119,7 +130,7 @@ Der Analysierer liest seine Datenbank (`methoden.json` und `syntax.json`) aus `D
 - [x] Analysierer mit Wissens-Datenbank, Erklär-Hinweise, Block-Zusammenfassung
 - [x] `syntax-check` für KI-Assistenten, mit `--fix` und `--erklaer datei:zeile`
 - [x] Schlüsselwort-Erklärungen komplett auf Deutsch (`for`, `let`, `fn` …)
-- [x] Eigene Stil-Prüfung mit über 75 Regeln, auch über mehrere Zeilen, Clippy ist nicht mehr nötig
+- [x] Eigene Stil-Prüfung mit 485 Regeln zu 275 Clippy-Lints, auch über mehrere Zeilen, mit den Gruppen Standard/Streng/Einschränkungen wie bei Clippy. Clippy ist nicht mehr nötig
 - [x] `--fix` repariert in mehreren Runden, der Code läuft danach unverändert weiter
 - [x] Beheben per Klick, Neuladen bei Änderungen, Autovervollständigung
 - [x] Einstellungen mit Farbschemas, Schriften, Tastenkürzeln, Sprache und GitHub
