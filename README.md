@@ -119,12 +119,16 @@ Der Analysierer liest seine Datenbank (`methoden.json` und `syntax.json`) aus `D
 - [x] Analysierer mit Wissens-Datenbank, Erklär-Hinweise, Block-Zusammenfassung
 - [x] `syntax-check` für KI-Assistenten, mit `--fix` und `--erklaer datei:zeile`
 - [x] Schlüsselwort-Erklärungen komplett auf Deutsch (`for`, `let`, `fn` …)
-- [x] Eigene Stil-Prüfung, Clippy ist nicht mehr nötig
+- [x] Eigene Stil-Prüfung mit über 50 Regeln, Clippy ist nicht mehr nötig
+- [x] `--fix` repariert in mehreren Runden, der Code läuft danach unverändert weiter
 - [x] Beheben per Klick, Neuladen bei Änderungen, Autovervollständigung
 - [x] Einstellungen mit Farbschemas, Schriften, Tastenkürzeln, Sprache und GitHub
-- [x] Website auf [syntax-editor.app](https://syntax-editor.app)
+- [x] Website auf [syntax-editor.app](https://syntax-editor.app), mit Kategorie-Tabs auf dem Handy
+- [x] Quellcode auf GitHub
 
 **Als Nächstes**
+- [ ] Stil-Regeln, die über mehrere Zeilen gehen (z. B. `match` mit nur einem Zweig → `if let`)
+- [ ] Datenbank-Texte schärfen, z. B. `.is_empty()` passend zum Typ statt immer „Vector“
 - [ ] Erklärung beim Drüberfahren mit der Maus
 - [ ] Vorschläge auch mit der Maus auswählen
 - [ ] `cargo fmt` beim Speichern und ein Test-Knopf für `cargo test`
@@ -137,6 +141,7 @@ Der Analysierer liest seine Datenbank (`methoden.json` und `syntax.json`) aus `D
 - [ ] Unterstützung für **Python**, **JavaScript** und **C#**
 - [ ] Download und Updates über die Website
 - [ ] Impressum und Datenschutz für die Website
+- [ ] Lizenz festlegen
 
 ## Mitgemacht
 
