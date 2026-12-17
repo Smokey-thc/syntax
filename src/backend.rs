@@ -327,15 +327,22 @@ fn doppelte_weg(problems: &mut Vec<Problem>) {
 
 fn own_style(root: &Path) -> Vec<Problem> {
     let mut out = Vec::new();
+    #[cfg(neu)]
+    let mut texte = Vec::new();
     let lints = crate::analyse::Lints::aus_projekt(root);
     for (path, _) in scan(root) {
         let Ok(rel) = path.strip_prefix(root) else { continue };
         if path.extension().is_some_and(|e| e == "rs") {
             if let Some((text, _)) = read_text(&path) {
-                out.extend(crate::analyse::stil_mit(&rel.to_string_lossy().replace('\\', "/"), &text, &lints));
+                let rel = rel.to_string_lossy().replace('\\', "/");
+                out.extend(crate::analyse::stil_mit(&rel, &text, &lints));
+                #[cfg(neu)]
+                texte.push((rel, text));
             }
         }
     }
+    #[cfg(neu)]
+    crate::neu::projekt(&mut out, &texte);
     out
 }
 

@@ -55,12 +55,35 @@ fn range_loop(path: &str, zeilen: &[(&str, String, bool)], out: &mut Vec<Problem
         let alle: usize = rumpf.iter().map(|z| wort.find_iter(z).count()).sum();
         let index: usize = rumpf.iter().map(|z| z.matches(&format!("{v}[{i}]")).count()).sum();
         let v_alle: usize = rumpf.iter().map(|z| name.find_iter(z).count()).sum();
-        if alle > 0 && alle == index && v_alle == index {
+        // nur, wenn sichtbar ist, dass `v` ein Vec, Slice oder Array ist (eigene Typen mit `[i]` gehen oft anders durch)
+        let letzter = v.rsplit('.').next().unwrap_or(v);
+        let typ = Regex::new(&format!(r"\b{letzter}\s*:\s*(?:&\s*(?:'\w+\s+)?(?:mut\s+)?)?(?:\[|Vec<)|\blet\s+(?:mut\s+)?{letzter}\s*(?::[^=]+)?=\s*(?:vec!\[|Vec::|\[)")).unwrap();
+        let sichtbar = zeilen.iter().any(|z| typ.is_match(z.0));
+        if alle > 0 && alle == index && v_alle == index && sichtbar {
             let von = c[1].chars().count();
             let msg = format!("the loop variable `{i}` is only used to index `{v}`");
             out.push(meldung(path, (n, von + 4), (n, von + 4 + i.chars().count()), &msg, format!("consider using an iterator: `for <item> in &{v}`"), None));
         }
     }
+}
+
+/// Stil-Meldungen mit Blick aufs ganze Projekt prüfen: Typen stehen oft in einer anderen Datei.
+/// `texte`: (Pfad, Inhalt) aller .rs-Dateien.
+pub fn projekt(out: &mut Vec<Problem>, texte: &[(String, String)]) {
+    // Sammlungen ohne `.to_vec()`: `x.iter().cloned().collect::<Vec<_>>()` muss dort so bleiben
+    static NICHT_SLICE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(\w+)\s*(?::\s*(?:&\s*(?:mut\s+)?)?(?:[\w:]+::)?|=\s*(?:[\w:]+::)?)(?:VecDeque|HashSet|BTreeSet|HashMap|BTreeMap|LinkedList|BinaryHeap|IndexMap|IndexSet)\b").unwrap()
+    });
+    let namen: std::collections::HashSet<&str> = texte.iter().flat_map(|(_, t)| NICHT_SLICE.captures_iter(t).map(|c| c.get(1).unwrap().as_str())).collect();
+    out.retain(|p| {
+        if p.msg != "called `iter().cloned().collect()` on a slice to create a `Vec`" {
+            return true;
+        }
+        let Some(zeile) = texte.iter().find(|(pfad, _)| *pfad == p.path).and_then(|(_, t)| t.lines().nth(p.line)) else { return true };
+        let davor: String = zeile.chars().take(p.cols.start).collect();
+        let name = davor.rsplit(|z: char| !z.is_alphanumeric() && z != '_').next().unwrap_or("");
+        !namen.contains(name)
+    });
 }
 
 /// Deutsche Texte für die Meldungen oben.
@@ -90,6 +113,17 @@ mod tests {
     }
 
     #[test]
+    fn kein_to_vec_bei_vecdeque() {
+        let haupt = "fn f(rl: &Rl) {\n    let a = rl.history.iter().cloned().collect::<Vec<_>>();\n    let b = v.iter().cloned().collect::<Vec<_>>();\n}\n";
+        let typen = "pub struct Rl {\n    pub history: VecDeque<u8>,\n}\n";
+        let mut out = crate::analyse::stil("src/main.rs", haupt);
+        let vorher = out.iter().filter(|p| p.msg.contains("iter().cloned()")).count();
+        projekt(&mut out, &[("src/main.rs".into(), haupt.into()), ("src/http.rs".into(), typen.into())]);
+        let nachher: Vec<usize> = out.iter().filter(|p| p.msg.contains("iter().cloned()")).map(|p| p.line).collect();
+        assert_eq!((vorher, nachher), (2, vec![2]));
+    }
+
+    #[test]
     fn schleife_nur_zum_indizieren() {
         let m = |t: &str| crate::analyse::stil("a.rs", t).into_iter().filter(|p| p.msg.contains("only used to index")).count();
         assert_eq!(m("fn f(v: &[i32]) {\n    for i in 0..v.len() {\n        s += v[i];\n    }\n}"), 1);
@@ -97,7 +131,10 @@ mod tests {
         assert_eq!(m("fn f(v: &[i32]) {\n    for i in 0..v.len() {\n        println!(\"{}\", i);\n        s += v[i];\n    }\n}"), 0);
         assert_eq!(m("fn f(v: &[i32]) {\n    for i in 0..v.len() {\n        s += w[i];\n    }\n}"), 0);
         assert_eq!(m("fn f(v: &mut Vec<i32>) {\n    for i in 0..v.len() {\n        v.push(v[i]);\n    }\n}"), 0);
-        assert_eq!(m("fn f(&self) {\n    for i in 0..self.v.len() {\n        s += self.v[i];\n    }\n}"), 1);
+        assert_eq!(m("struct S {\n    v: Vec<u8>,\n}\nfn f(&self) {\n    for i in 0..self.v.len() {\n        s += self.v[i];\n    }\n}"), 1);
+        assert_eq!(m("fn f() {\n    let mut v = vec![1, 2];\n    for i in 0..v.len() {\n        v[i] += 1;\n    }\n}"), 1);
+        // eigener Typ (z. B. indexmap::Slice): Typ unbekannt, keine Meldung
+        assert_eq!(m("fn f(slice: &mut Slice<i32, i32>) {\n    for i in 0..slice.len() {\n        slice[i] += 1;\n    }\n}"), 0);
         assert_eq!(crate::analyse::deutsch("the loop variable `i` is only used to index `v`").unwrap(), "Die Schleife zählt `i` nur, um `v` durchzugehen: direkt über die Elemente laufen");
     }
 }
