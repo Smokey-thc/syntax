@@ -3,6 +3,7 @@
 //! darunter die betroffene Codezeile. So muss eine KI die Datei zum Reparieren nicht erst lesen.
 //!
 //!   syntax-check [ordner] [--fix] [--en] [--clippy]
+//!   syntax-check --erklaer datei:zeile   (oder datei:von-bis) erklärt Code auf Deutsch, ohne Doku zu lesen
 //!   --fix      sichere Korrekturen von Rust selbst einsetzen, danach nur noch zeigen, was übrig ist
 //!   --en       Original-Meldungen auf Englisch statt Deutsch
 //!   --clippy   Clippy statt der eigenen Stil-Regeln (muss installiert sein, findet mehr)
@@ -21,7 +22,21 @@ use std::path::{Path, PathBuf};
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.iter().any(|a| a == "-h" || a == "--help") {
-        println!("syntax-check [ordner] [--fix] [--en] [--clippy]\nKurze Fehlerliste eines Rust-Projekts, eine Zeile pro Problem.\n--fix setzt sichere Korrekturen selbst ein.");
+        println!("syntax-check [ordner] [--fix] [--en] [--clippy]\nKurze Fehlerliste eines Rust-Projekts, eine Zeile pro Problem.\n--fix setzt sichere Korrekturen selbst ein.\n\nsyntax-check --erklaer datei:zeile   oder   datei:von-bis\nErklärt, was der Code dort tut.");
+        return;
+    }
+    if let Some(i) = args.iter().position(|a| a == "--erklaer") {
+        let Some(ziel) = args.get(i + 1) else {
+            println!("--erklaer braucht datei:zeile, z. B. src/main.rs:12 oder src/main.rs:10-20");
+            std::process::exit(2);
+        };
+        match erklaeren(ziel, &analyse::Wissen::standard_ordner()) {
+            Ok(text) => print!("{text}"),
+            Err(e) => {
+                println!("{e}");
+                std::process::exit(2);
+            }
+        }
         return;
     }
     let english = args.iter().any(|a| a == "--en");
@@ -55,6 +70,39 @@ fn main() {
     }
     print!("{text}");
     std::process::exit(if problems.iter().any(|p| p.is_error) { 1 } else { 0 });
+}
+
+/// "src/main.rs:12" oder "src/main.rs:10-20": jede Zeile mit ihren Hinweisen, bei mehreren Zeilen dazu ein Satz zum Block.
+fn erklaeren(ziel: &str, db: &Path) -> Result<String, String> {
+    let (datei, bereich) = ziel.rsplit_once(':').ok_or("Format: datei:zeile oder datei:von-bis")?;
+    let zahl = |s: &str| s.trim().parse::<usize>().ok().filter(|&n| n > 0).ok_or(format!("keine Zeilennummer: {s}"));
+    let (von, bis) = match bereich.split_once('-') {
+        Some((a, b)) => (zahl(a)?, zahl(b)?),
+        None => (zahl(bereich)?, zahl(bereich)?),
+    };
+    let text = std::fs::read_to_string(datei).map_err(|e| format!("{datei}: {e}"))?;
+    let alle: Vec<&str> = text.lines().collect();
+    if von > bis || bis > alle.len() {
+        return Err(format!("{datei} hat nur {} Zeilen", alle.len()));
+    }
+    let w = analyse::Wissen::laden(db).map_err(|e| format!("Datenbank fehlt ({}): {e}", db.display()))?;
+    let zeilen = &alle[von - 1..bis];
+    let mut out = String::new();
+    for (k, line) in zeilen.iter().enumerate() {
+        if line.trim().chars().all(|c| "{}();".contains(c) || c.is_whitespace()) {
+            continue; // leer oder nur Klammern: nichts zu erklären
+        }
+        out += &format!("{}:{}  {}\n", datei, von + k, line.trim());
+        for h in w.zeile(line) {
+            out += &format!("    {}: {}\n", h.code, h.text);
+        }
+    }
+    if zeilen.len() > 1 {
+        if let Some(satz) = w.block(zeilen) {
+            out += &format!("Zusammen: {satz}\n");
+        }
+    }
+    Ok(out)
 }
 
 fn check(root: &Path, clippy: bool) -> (Vec<Problem>, Vec<String>) {
@@ -141,6 +189,22 @@ fn kompakt(problems: &[Problem], english: bool, code: impl Fn(&str, usize, usize
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn erklaert_zeilen() {
+        let dir = std::env::temp_dir().join("syntax-check-erklaer");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("methoden.json"), r#"[{"id":"std::vec::Vec::push","typ":"Vec","name":"push","wirkung":"fügt ein Element hinten an","kategorie":"sammlung"}]"#).unwrap();
+        std::fs::write(dir.join("syntax.json"), "[]").unwrap();
+        let datei = dir.join("main.rs");
+        std::fs::write(&datei, "fn main() {\n    for x in 0..3 {\n        v.push(x);\n    }\n}\n").unwrap();
+        let d = datei.display();
+        let out = erklaeren(&format!("{d}:2-3"), &dir).unwrap();
+        assert!(out.contains(":2  for x in 0..3 {\n    for: wiederholt den Block für jedes Element"), "{out}");
+        assert!(out.contains(".push(): fügt ein Element hinten an"), "{out}");
+        assert!(erklaeren(&format!("{d}:9"), &dir).unwrap_err().contains("nur 5 Zeilen"));
+        assert!(erklaeren(&format!("{d}:x"), &dir).is_err());
+    }
 
     fn p(line: usize, msg: &str, help: &[&str], is_error: bool) -> Problem {
         Problem { path: "src/main.rs".into(), line, end: line, cols: 8..13, msg: msg.into(), help: help.iter().map(|h| h.to_string()).collect(), is_error, fixes: Vec::new() }

@@ -86,6 +86,50 @@ const VERBEN: &[(&str, &str)] = &[
     ("speicher", "verwaltet Speicher"),
 ];
 
+/// Schlüsselwörter auf Deutsch, kurz und für Einsteiger.
+const SCHLUESSELWOERTER: &[(&str, &str)] = &[
+    ("as", "wandelt in einen anderen Typ um, z. B. i32 as f64, oder benennt beim Import um"),
+    ("async", "macht die Funktion asynchron: sie liefert ein Future statt sofort zu laufen"),
+    ("await", "wartet, bis das Future fertig ist"),
+    ("break", "beendet die Schleife sofort"),
+    ("const", "legt eine Konstante an, die sich nie ändert"),
+    ("continue", "springt direkt zur nächsten Runde der Schleife"),
+    ("crate", "steht für die Wurzel des eigenen Projekts"),
+    ("dyn", "Trait-Objekt: welcher Typ genau dahintersteckt, zeigt sich erst beim Ausführen"),
+    ("else", "läuft, wenn die if-Bedingung nicht stimmt"),
+    ("enum", "legt einen Typ mit festen Varianten an"),
+    ("extern", "bindet Code von außerhalb ein, z. B. Funktionen aus C"),
+    ("false", "der Wahrheitswert falsch"),
+    ("fn", "legt eine Funktion an"),
+    ("for", "wiederholt den Block für jedes Element"),
+    ("if", "führt den Block nur aus, wenn die Bedingung stimmt"),
+    ("impl", "gibt einem Typ Methoden oder setzt einen Trait für ihn um"),
+    ("in", "gehört zur for-Schleife: woher die Elemente kommen"),
+    ("let", "legt eine Variable an"),
+    ("loop", "wiederholt den Block endlos, bis break kommt"),
+    ("match", "vergleicht einen Wert mit Mustern und nimmt den passenden Zweig"),
+    ("mod", "legt ein Modul an"),
+    ("move", "die Closure übernimmt alle Variablen, die sie benutzt"),
+    ("mut", "macht die Variable veränderbar"),
+    ("pub", "macht es von außen sichtbar"),
+    ("ref", "bindet per Referenz, statt den Wert zu verschieben"),
+    ("return", "verlässt die Funktion und gibt den Wert zurück"),
+    ("Self", "der Typ, für den gerade impl geschrieben wird"),
+    ("self", "das eigene Objekt in einer Methode"),
+    ("static", "globale Variable, die das ganze Programm lang lebt"),
+    ("struct", "legt einen eigenen Datentyp mit Feldern an"),
+    ("super", "das übergeordnete Modul"),
+    ("trait", "legt fest, welche Methoden ein Typ haben muss"),
+    ("true", "der Wahrheitswert wahr"),
+    ("type", "gibt einem Typ einen zweiten Namen"),
+    ("union", "wie struct, aber alle Felder teilen sich denselben Speicher"),
+    ("unsafe", "Code, bei dem Rust die Speichersicherheit nicht prüft"),
+    ("use", "holt Namen aus anderen Modulen her"),
+    ("where", "Bedingungen für generische Typen"),
+    ("while", "wiederholt den Block, solange die Bedingung stimmt"),
+    ("?", "gibt einen Fehler sofort an den Aufrufer weiter, sonst geht es mit dem Wert weiter"),
+];
+
 static PFAD_AUFRUF: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\b([A-Za-z_]\w*(?:::[A-Za-z_]\w*)+)\s*(?:::<[^>]*>)?\s*\(").unwrap());
 static METHODE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\.([a-z_]\w*)\s*(?:::<[^>]*>)?\s*\(").unwrap());
@@ -93,6 +137,12 @@ static MAKRO: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b([a-z_]\w*)!\s*[
 static WORT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b[a-z]+\b").unwrap());
 
 impl Wissen {
+    /// Standard-Ordner der Datenbank: Dokumente\Rust Wissen Vault\_daten des angemeldeten Nutzers.
+    pub fn standard_ordner() -> std::path::PathBuf {
+        let home = std::env::var_os("USERPROFILE").map_or_else(|| ".".into(), std::path::PathBuf::from);
+        home.join("Documents").join("Rust Wissen Vault").join("_daten")
+    }
+
     /// Liest methoden.json und syntax.json aus dem Datenbank-Ordner.
     pub fn laden(dir: &Path) -> Result<Wissen, String> {
         let lies = |name: &str| -> Result<Value, String> {
@@ -116,6 +166,8 @@ impl Wissen {
             w.nach_name.entry(name.to_owned()).or_default().push(methode);
             w.methoden += 1;
         }
+        // Eigene deutsche Texte zuerst: die Datenbank hat für viele Schlüsselwörter nur das englische Original
+        w.syntax.extend(SCHLUESSELWOERTER.iter().map(|(k, t)| (k.to_string(), t.to_string())));
         for s in lies("syntax.json")?.as_array().into_iter().flatten() {
             let (Some(z), Some(wirkung)) = (s["zeichen"].as_str(), s["wirkung"].as_str()) else { continue };
             w.syntax.entry(z.to_owned()).or_insert_with(|| wirkung.to_owned());
@@ -500,6 +552,14 @@ mod tests {
         assert!(fixed.contains("    ok\n}") && fixed.contains("if v.is_empty() { return false; }"), "{fixed}");
         assert!(stil("a.rs", "let x = y == true;\nlet z = a.b() != false;").iter().map(|p| &p.fixes[0].edits[0].text).eq(["y", "a.b()"]));
         assert!(deutsch("useless use of `format!`").is_some());
+    }
+
+    #[test]
+    fn schluesselwoerter_deutsch() {
+        let w = test_wissen(); // dort steht "for" -> "wiederholt für jedes Element", die eigene Tabelle gewinnt
+        let h = w.zeile("    for x in liste { break; }");
+        assert!(h.iter().any(|h| h.code == "for" && h.text == "wiederholt den Block für jedes Element"), "{h:?}");
+        assert!(h.iter().any(|h| h.code == "break" && h.text == "beendet die Schleife sofort"));
     }
 
     #[test]

@@ -341,8 +341,7 @@ fn apply_fonts(ctx: &egui::Context, code: &str, ui_font: &str) {
 
 /// Standard-Ordner der Rust-Datenbank: Dokumente\Rust Wissen Vault\_daten des angemeldeten Nutzers
 fn db_default() -> String {
-    let home = std::env::var_os("USERPROFILE").map_or_else(|| PathBuf::from("."), PathBuf::from);
-    home.join("Documents").join("Rust Wissen Vault").join("_daten").display().to_string()
+    analyse::Wissen::standard_ordner().display().to_string()
 }
 
 // ── Sprache ──

@@ -67,6 +67,19 @@ syntax-check [ordner] [--fix] [--en] [--clippy]
 
 Exit-Code: `0` keine Fehler, `1` Fehler gefunden, `2` Prüfen ging nicht.
 
+**Code erklären lassen**, statt dass die KI Doku liest:
+
+```text
+> syntax-check --erklaer src/main.rs:4
+src/main.rs:4  let text = fs::read_to_string("notizen.txt")?;
+    let text: legt die Variable `text` an
+    fs::read_to_string: Liest Dateiinhalt als String
+    ?: gibt einen Fehler sofort an den Aufrufer weiter, sonst geht es mit dem Wert weiter
+    "notizen.txt": Pfad: notizen.txt
+```
+
+Mit `datei:von-bis` kommt dazu ein Satz, was der ganze Block tut.
+
 **So bringst du es deiner KI bei**, z. B. in `AGENTS.md`:
 
 ```text
@@ -104,14 +117,14 @@ Der Analysierer liest seine Datenbank (`methoden.json` und `syntax.json`) aus `D
 **Fertig**
 - [x] Editor mit Fehleranzeige in der Zeile und deutschen Meldungen
 - [x] Analysierer mit Wissens-Datenbank, Erklär-Hinweise, Block-Zusammenfassung
-- [x] `syntax-check` für KI-Assistenten, mit `--fix`
+- [x] `syntax-check` für KI-Assistenten, mit `--fix` und `--erklaer datei:zeile`
+- [x] Schlüsselwort-Erklärungen komplett auf Deutsch (`for`, `let`, `fn` …)
+- [x] Eigene Stil-Prüfung, Clippy ist nicht mehr nötig
 - [x] Beheben per Klick, Neuladen bei Änderungen, Autovervollständigung
 - [x] Einstellungen mit Farbschemas, Schriften, Tastenkürzeln, Sprache und GitHub
 - [x] Website auf [syntax-editor.app](https://syntax-editor.app)
 
 **Als Nächstes**
-- [ ] Schlüsselwort-Erklärungen komplett auf Deutsch (`for`, `let`, `fn` …)
-- [ ] `syntax-check --erklaer datei:zeile`: die KI fragt den Analysierer statt Doku zu lesen
 - [ ] Erklärung beim Drüberfahren mit der Maus
 - [ ] Vorschläge auch mit der Maus auswählen
 - [ ] `cargo fmt` beim Speichern und ein Test-Knopf für `cargo test`
