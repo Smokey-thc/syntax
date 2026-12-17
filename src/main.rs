@@ -407,7 +407,11 @@ const EN: &[(&str, &str)] = &[
     ("wurde außerhalb geändert, deine Änderungen sind noch nicht gespeichert", "changed on disk, your changes are not saved yet"),
     ("↑↓ wählen · Enter/Tab einsetzen · Esc schließen", "↑↓ choose · Enter/Tab insert · Esc close"),
     ("Kein Cargo-Projekt gefunden: öffne den Ordner mit der Cargo.toml, dann prüft Syntax beim Speichern.", "No Cargo project found: open the folder with Cargo.toml, then Syntax checks on save."),
-    ("prüft …", "checking …"), ("kein Cargo-Projekt", "no Cargo project"),
+    ("prüft …", "checking …"), ("Alle beheben", "Fix all"),
+    ("Setzt alle Korrekturen ein. Was danach nicht mehr kompiliert, nimmt Syntax zurück.", "Applies all fixes. Anything that breaks the build is undone."),
+    ("wird gerade neu geprüft, gleich nochmal versuchen", "is being rechecked, try again in a moment"),
+    ("Korrektur zurückgenommen: sie hätte neue Fehler gemacht", "Fix undone: it would have caused new errors"),
+    ("Nichts, was Syntax selbst beheben kann", "Nothing Syntax can fix by itself"), ("kein Cargo-Projekt", "no Cargo project"),
     ("Dateien", "Files"), ("Suche", "Search"), ("Probleme", "Problems"), ("Ausgabe", "Output"),
 ];
 
@@ -432,7 +436,7 @@ const COMMANDS: &[(&str, Action)] = &[
     ("Anzeigen: Minimap umschalten", Action::ToggleMinimap),
     ("Einstellungen: Öffnen", Action::OpenSettings),
     ("Analyse: Hinweise im Code an/aus", Action::ToggleExplain),
-    ("Probleme: Alle sicheren Korrekturen anwenden", Action::FixAll),
+    ("Probleme: Alle beheben", Action::FixAll),
     ("Git: Push (hochladen)", Action::GitPush),
     ("Git: Pull (holen)", Action::GitPull),
     ("Einstellungen: Hell/Dunkel wechseln", Action::ToggleTheme),
@@ -578,6 +582,9 @@ struct App {
     term_cwd: Option<PathBuf>,
     checking: bool,
     check_dir: PathBuf, // Ordner mit der Cargo.toml, in dem der laufende Check läuft
+    check_texte: HashMap<String, String>, // Dateien, wie der laufende Check sie sieht
+    geprueft: HashMap<String, String>,    // Dateien, zu denen die angezeigten Probleme gehören: nur darauf passen ihre Spalten
+    rueckweg: Vec<(String, String, String, usize)>, // eingesetzte Korrekturen: (Datei, alter Text, neuer Text, Fehler vorher)
     check_again: bool,
     find_hits: Vec<Range<usize>>, // Byte-Bereiche in der aktiven Datei
     find_cur: usize,
@@ -658,6 +665,9 @@ impl Default for App {
             term_cwd: None,
             checking: false,
             check_dir: PathBuf::new(),
+            check_texte: HashMap::new(),
+            geprueft: HashMap::new(),
+            rueckweg: Vec::new(),
             check_again: false,
             find_hits: Vec::new(),
             find_cur: 0,
@@ -756,9 +766,10 @@ impl App {
                 self.apply_fixes(ctx, fixes);
             }
             Action::FixAll => {
-                let fixes: Vec<_> = self.problems.iter().filter_map(|p| p.fixes.iter().find(|f| f.sure).cloned()).collect();
+                // sichere zuerst; unsichere werden zurückgenommen, wenn danach mehr Fehler da sind
+                let fixes: Vec<_> = self.problems.iter().filter_map(|p| p.fixes.iter().find(|f| f.sure).or(p.fixes.first()).cloned()).collect();
                 if fixes.is_empty() {
-                    self.notify(ctx, tr("Keine sicheren Korrekturen gefunden"));
+                    self.notify(ctx, tr("Nichts, was Syntax selbst beheben kann"));
                 }
                 self.apply_fixes(ctx, fixes);
             }
@@ -905,6 +916,8 @@ impl App {
                     self.problems = problems;
                     self.output = out;
                     self.checking = false;
+                    self.geprueft = std::mem::take(&mut self.check_texte);
+                    self.korrekturen_pruefen(ctx);
                     if std::mem::take(&mut self.check_again) {
                         self.start_check();
                     }
@@ -1023,6 +1036,12 @@ impl App {
                 self.notify(ctx, &msg);
                 continue;
             }
+            if self.geprueft.get(path) != Some(&self.files[i].text) {
+                // Datei hat sich seit der Prüfung geändert (z. B. gerade schon behoben): die Spalten passen nicht mehr
+                let msg = format!("{}: {}", self.files[i].name(), tr("wird gerade neu geprüft, gleich nochmal versuchen"));
+                self.notify(ctx, &msg);
+                continue;
+            }
             let mine: Vec<&backend::Edit> = edits.iter().filter(|e| e.path == path && !renames.contains(e)).collect();
             let mut new = backend::apply_edits(&self.files[i].text, &mine);
             // Umbenennen: rustc schlägt nur die Definition vor, wir ändern den Namen überall in der Datei
@@ -1033,13 +1052,45 @@ impl App {
                 }
             }
             if new != self.files[i].text {
-                self.files[i].text = new;
-                done += usize::from(self.save_file(ctx, i));
+                let alt = std::mem::replace(&mut self.files[i].text, new.clone());
+                if self.save_file(ctx, i) {
+                    done += 1;
+                    let fehler = self.problems.iter().filter(|p| p.is_error && p.path == path).count();
+                    self.rueckweg.push((path.to_owned(), alt, new, fehler));
+                    // alte Stellen gelten nicht mehr: Knöpfe weg, bis der neue Check da ist
+                    self.geprueft.remove(path);
+                    for p in self.problems.iter_mut().filter(|p| p.path == path) {
+                        p.fixes.clear();
+                    }
+                }
             }
         }
         if done > 0 {
             self.after_save();
             self.notify(ctx, &format!("{} {done} {}", tr("Behoben in"), tr(if done == 1 { "Datei" } else { "Dateien" })));
+        }
+    }
+
+    /// Nach einem Check: Korrekturen, die neue Fehler gemacht haben, wieder zurücknehmen.
+    fn korrekturen_pruefen(&mut self, ctx: &egui::Context) {
+        let mut zurueck = 0;
+        for (path, alt, neu, vorher) in std::mem::take(&mut self.rueckweg) {
+            if self.geprueft.get(&path) != Some(&neu) {
+                self.rueckweg.push((path, alt, neu, vorher)); // dieser Check lief noch auf dem alten Text
+                continue;
+            }
+            let jetzt = self.problems.iter().filter(|p| p.is_error && p.path == path).count();
+            let Some(i) = self.files.iter().position(|f| f.path == path) else { continue };
+            if jetzt > vorher && self.files[i].text == neu {
+                self.files[i].text = alt;
+                if self.save_file(ctx, i) {
+                    zurueck += 1;
+                }
+            }
+        }
+        if zurueck > 0 {
+            self.notify(ctx, tr("Korrektur zurückgenommen: sie hätte neue Fehler gemacht"));
+            self.after_save();
         }
     }
 
@@ -1073,6 +1124,7 @@ impl App {
         self.checking = true;
         self.output = vec!["cargo check läuft …".into()];
         self.check_dir = dir.clone();
+        self.check_texte = self.files.iter().filter(|f| f.on_disk).map(|f| (f.path.clone(), f.saved.clone())).collect();
         let clippy = self.clippy && *self.has_clippy.get_or_insert_with(backend::has_clippy);
         backend::cargo_check(dir, clippy, self.tx.clone(), self.wake.clone());
     }
@@ -1514,6 +1566,10 @@ impl App {
                 if item(ui, format!("{} {errors}  {} {warnings}", ic::X_CIRCLE, ic::WARNING)) {
                     self.panel = true;
                     self.panel_tab = PanelTab::Problems;
+                }
+                let n = self.problems.iter().filter(|p| !p.fixes.is_empty()).count();
+                if n > 0 && item(ui, format!("{}  {} ({n})", ic::WRENCH, tr("Alle beheben"))) {
+                    *act = Some(Action::FixAll);
                 }
                 // Der erste Check eines Projekts baut alle Crates: ohne Anzeige sieht das aus wie "keine Fehler"
                 let stand = if self.checking { Some(tr("prüft …")) } else { self.output.first().filter(|l| l.starts_with(tr("Kein Cargo-Projekt"))).map(|_| tr("kein Cargo-Projekt")) };
@@ -2037,6 +2093,10 @@ impl App {
         let t = self.theme;
         if self.problems.is_empty() {
             ui.label(RichText::new("Keine Probleme gefunden").color(t.dim));
+        }
+        let n = self.problems.iter().filter(|p| !p.fixes.is_empty()).count();
+        if n > 0 && link(ui, ic::WRENCH, &format!("{} ({n})", tr("Alle beheben")), &t).on_hover_text(tr("Setzt alle Korrekturen ein. Was danach nicht mehr kompiliert, nimmt Syntax zurück.")).clicked() {
+            *act = Some(Action::FixAll);
         }
         for (idx, p) in self.problems.iter().enumerate() {
             // Datei gelöscht oder umbenannt? Dann Problem überspringen
@@ -2721,7 +2781,8 @@ impl App {
                 }
             }
             // Fehler zuletzt, damit sie über Warnungen gemalt werden
-            for p in self.problems.iter().filter(|p| &p.path == path && !p.is_error).chain(self.problems.iter().filter(|p| &p.path == path && p.is_error)) {
+            // Fehler zuerst: sie stehen vorne in der Zeile und geben die Farbe vor
+            for p in self.problems.iter().filter(|p| &p.path == path && p.is_error).chain(self.problems.iter().filter(|p| &p.path == path && !p.is_error)) {
                 if let Some(&(s, n)) = starts.get(p.line) {
                     errs.push((s, n, p));
                     err_lines.insert(p.line, p.is_error);
@@ -2799,11 +2860,14 @@ impl App {
                 shapes.push(Shape::rect_filled(line, 0.0, if is_error { t.red } else { t.yellow }.gamma_multiply(0.14)));
             }
             // Fehlerzeilen: rot hinterlegt, Stelle unterschlängelt, Meldung hinten dran
+            let mut weiter: HashMap<usize, f32> = HashMap::new(); // mehrere Meldungen in einer Zeile: nebeneinander
             for &(start, len, p) in &errs {
                 let col = if p.is_error { t.red } else { t.yellow };
                 let row = at(start);
                 let line = Rect::from_min_size(pos2(code.left(), row.top()), vec2(code.width().max(o.galley.rect.width() + 400.0), row.height()));
-                shapes.push(Shape::rect_filled(line, 0.0, col.gamma_multiply(0.14)));
+                if !weiter.contains_key(&start) {
+                    shapes.push(Shape::rect_filled(line, 0.0, col.gamma_multiply(0.14)));
+                }
                 let (a, b) = (start + p.cols.start.min(len), start + p.cols.end.min(len));
                 let (xa, xb) = (at(a).left(), if b > a { at(b).left() } else { at(a).left() + 8.0 });
                 let y = row.bottom() - 1.5;
@@ -2811,13 +2875,13 @@ impl App {
                     .map(|k| pos2((xa + k as f32 * 3.0).min(xb), y + if k % 2 == 0 { 1.5 } else { -1.5 }))
                     .collect();
                 shapes.push(Shape::line(wave, Stroke::new(1.2, col)));
-                let end = at(start + len).right() + 24.0;
+                let end = weiter.get(&start).copied().unwrap_or_else(|| at(start + len).right() + 24.0);
                 let mut msg = format!("{}  {}", if p.is_error { ic::X_CIRCLE } else { ic::WARNING }, meldung(&p.msg));
                 if let Some(h) = p.help.first() {
                     msg += &format!("   {}  {}", ic::LIGHTBULB, meldung(h));
                 }
                 let g = ui.painter().layout_no_wrap(msg, FontId::proportional(font.size * 0.92), col);
-                let gx = end + g.size().x;
+                let mut gx = end + g.size().x;
                 shapes.push(Shape::galley(pos2(end, row.center().y - g.size().y / 2.0), g, col));
                 if let Some(fix) = p.fixes.first() {
                     let label = format!("{}  {}", ic::WRENCH, tr("Beheben"));
@@ -2826,12 +2890,14 @@ impl App {
                     let resp = ui.interact(pill, Id::unique(("fix", p.line, &p.msg)), Sense::click());
                     let fill = if dirty { t.selected } else if resp.hovered() { t.accent.gamma_multiply(0.85) } else { t.accent };
                     shapes.push(Shape::rect_filled(pill, 6.0, fill));
+                    gx = pill.right();
                     shapes.push(Shape::galley(pill.min + vec2(7.0, 2.0), g, t.on_accent));
                     let tip = if dirty { tr("Erst speichern, dann beheben").to_owned() } else { meldung(&fix.label) };
                     if resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tip).clicked() && !dirty {
                         *fix_req = problems.iter().position(|q| std::ptr::eq(q, p));
                     }
                 }
+                weiter.insert(start, gx + 28.0);
                 ui.interact(line, Id::unique(("problem", p.line, &p.msg)), Sense::hover()).on_hover_ui(|ui| problem_tip(ui, p, &t));
             }
             // Erklär-Hinweise: nur gemalt, nie Teil vom Text
