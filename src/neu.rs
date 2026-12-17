@@ -128,6 +128,7 @@ fn name_davor(zeile: &str, bis: usize) -> &str {
 /// Lieber eine Meldung zu wenig als eine falsche. `texte`: (Pfad, Inhalt) aller .rs-Dateien.
 pub fn projekt(out: &mut Vec<Problem>, texte: &[(String, String)]) {
     let typen = Typen::neu(texte);
+    const MIT_LEN: [&str; 11] = ["Vec", "[", "VecDeque", "HashMap", "HashSet", "BTreeMap", "BTreeSet", "LinkedList", "BinaryHeap", "IndexMap", "IndexSet"];
     const NICHT_SLICE: [&str; 9] = ["VecDeque", "HashSet", "BTreeSet", "HashMap", "BTreeMap", "LinkedList", "BinaryHeap", "IndexMap", "IndexSet"];
     out.retain(|p| {
         let Some(zeile) = texte.iter().find(|(pfad, _)| *pfad == p.path).and_then(|(_, t)| t.lines().nth(p.line)) else { return true };
@@ -158,6 +159,10 @@ pub fn projekt(out: &mut Vec<Problem>, texte: &[(String, String)]) {
                 !ausdruck.trim_end().trim_end_matches(',').trim_end().ends_with(']')
             }
             m if m.starts_with("approximate value of") => genug_stellen(treffer, m),
+            // `.len()` gibt es nur bei echten Sammlungen, nicht bei jedem Typ mit `.iter()`
+            m if m.starts_with("called `.iter().count()`") || m.starts_with("called `.into_iter().count()`") => typen.ist(name_davor(zeile, von), &MIT_LEN) == Some(true),
+            // `.bytes()` von `io::Read` (Datei, Puffer …) liefert Ergebnisse, kein `.len()`
+            "using long and hard to read `.bytes().count()`" => typen.ist(name_davor(zeile, von), &["str", "String"]) != Some(false),
             _ => true,
         }
     });
@@ -284,6 +289,11 @@ mod tests {
         let paare = "fn f() -> Vec<String> {\n    devices().into_iter().map(|(n, _)| n).collect()\n}\n";
         assert!(!hat(paare, "fn devices() -> Vec<(String, u8)> {\n    Vec::new()\n}\n", "map's keys"));
         assert!(hat(paare, "fn devices() -> HashMap<String, u8> {\n    HashMap::new()\n}\n", "map's keys"));
+        // .iter().count() → .len() nur bei sichtbaren Sammlungen
+        assert!(hat("fn f(v: &[u8]) {\n    let n = v.iter().count();\n}\n", "", "iter().count()"));
+        assert!(!hat("fn f(baum: &Baum) {\n    let n = baum.iter().count();\n}\n", "", "iter().count()"));
+        assert!(!hat("fn f(datei: File) {\n    let n = datei.bytes().count();\n}\n", "", "bytes().count()"));
+        assert!(hat("fn f(s: &str) {\n    let n = s.bytes().count();\n}\n", "", "bytes().count()"));
         assert!(!hat("fn f(m: &serde_json::Map<String, Value>) {\n    for (_, x) in m {\n        g(x);\n    }\n}\n", "", "map's values"));
     }
 
