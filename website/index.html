@@ -134,7 +134,8 @@ footer .wrap { display: flex; justify-content: space-between; gap: 16px; flex-wr
 }
 @media (max-width: 600px) {
   .links { display: none; }
-  html { scroll-padding-top: 116px; }
+  /* Direkt springen: weiches Scrollen bleibt auf dem Handy bei langen Seiten oft hängen */
+  html { scroll-padding-top: 116px; scroll-behavior: auto; }
   .tabs { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 10px; scrollbar-width: none; }
   .tabs::-webkit-scrollbar { display: none; }
   .grid { grid-template-columns: 1fr; }
@@ -364,12 +365,23 @@ gemeldeten Zeilen und starte syntax-check erneut, bis
 <script>
 // Markiert den Tab der Kategorie, die gerade zu sehen ist
 const tabs = [...document.querySelectorAll('.tabs a')];
+const bar = document.querySelector('.tabs');
+const mark = id => tabs.forEach(a => a.classList.toggle('on', a.hash === '#' + id));
+let tapped = 0; // kurz nach dem Tippen gilt der getippte Tab, auch ganz unten auf der Seite
 const io = new IntersectionObserver(es => es.forEach(e => {
-  if (!e.isIntersecting) return;
-  tabs.forEach(a => a.classList.toggle('on', a.hash === '#' + e.target.id));
-  tabs.find(a => a.classList.contains('on'))?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  if (e.isIntersecting && Date.now() - tapped > 500) mark(e.target.id);
 }), { rootMargin: '-45% 0px -50% 0px' });
+tabs.forEach(a => a.addEventListener('click', () => { tapped = Date.now(); mark(a.hash.slice(1)); }));
 tabs.forEach(a => io.observe(document.querySelector(a.hash)));
+// Leiste erst nach dem Scrollen nachziehen: jedes Scrollen während des Sprungs bricht ihn auf dem Handy ab
+let t;
+addEventListener('scroll', () => {
+  clearTimeout(t);
+  t = setTimeout(() => {
+    const on = bar.querySelector('.on');
+    if (on) bar.scrollLeft = on.offsetLeft - bar.offsetLeft - (bar.clientWidth - on.offsetWidth) / 2;
+  }, 150);
+}, { passive: true });
 </script>
 <footer>
   <div class="wrap">
