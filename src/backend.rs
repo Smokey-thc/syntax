@@ -16,6 +16,8 @@ pub enum Msg {
     Done(Option<i32>),
     Check(Vec<Problem>, Vec<String>),
     Changed(Vec<(String, String, bool)>), // (Pfad, Text, crlf) von Dateien, die sich auf der Platte geändert haben
+    #[cfg(neu)]
+    Gone(Vec<String>), // Pfade von Dateien, die außerhalb gelöscht wurden
 }
 
 #[derive(Clone)]
@@ -146,7 +148,20 @@ pub fn watch(root: PathBuf, alive: Arc<std::sync::atomic::AtomicBool>, tx: Sende
         while alive.load(std::sync::atomic::Ordering::Relaxed) {
             std::thread::sleep(std::time::Duration::from_secs(1));
             let mut changed = Vec::new();
-            for (path, time) in scan(&root) {
+            let jetzt = scan(&root);
+            #[cfg(neu)]
+            {
+                let da: std::collections::HashSet<&PathBuf> = jetzt.iter().map(|(p, _)| p).collect();
+                let weg: Vec<PathBuf> = seen.keys().filter(|p| !da.contains(p)).cloned().collect();
+                if !weg.is_empty() {
+                    seen.retain(|p, _| da.contains(p));
+                    if tx.send(Msg::Gone(weg.iter().map(|p| rel_path(&root, p)).collect())).is_err() {
+                        break;
+                    }
+                    wake();
+                }
+            }
+            for (path, time) in jetzt {
                 if seen.get(&path) != Some(&time) {
                     seen.insert(path.clone(), time);
                     if let Some((text, crlf)) = read_text(&path) {

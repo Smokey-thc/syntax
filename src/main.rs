@@ -407,6 +407,7 @@ const EN: &[(&str, &str)] = &[
     ("Beheben", "Fix"), ("Erst speichern, dann beheben", "Save first, then fix"), ("erst speichern, dann beheben", "save first, then fix"),
     ("Behoben in", "Fixed in"), ("Datei", "file"), ("Keine sicheren Korrekturen gefunden", "No safe fixes found"),
     ("wurde außerhalb geändert, deine Änderungen sind noch nicht gespeichert", "changed on disk, your changes are not saved yet"),
+    ("wurde außerhalb gelöscht, deine Änderungen sind noch offen", "was deleted on disk, your changes are still open"),
     ("↑↓ wählen · Enter/Tab einsetzen · Esc schließen", "↑↓ choose · Enter/Tab insert · Esc close"),
     ("Kein Cargo-Projekt gefunden: öffne den Ordner mit der Cargo.toml, dann prüft Syntax beim Speichern.", "No Cargo project found: open the folder with Cargo.toml, then Syntax checks on save."),
     ("prüft …", "checking …"), ("Alle beheben", "Fix all"),
@@ -897,6 +898,22 @@ impl App {
                         self.start_check();
                     }
                 }
+                #[cfg(neu)]
+                Msg::Gone(list) => {
+                    for path in list {
+                        let Some(i) = self.files.iter().position(|f| f.path == path && f.on_disk) else { continue };
+                        if self.files[i].dirty() {
+                            // ungespeicherte Arbeit nicht wegwerfen: bleibt offen, Speichern legt sie neu an
+                            self.files[i].on_disk = false;
+                            let msg = format!("{}: {}", self.files[i].name(), tr("wurde außerhalb gelöscht, deine Änderungen sind noch offen"));
+                            self.notify(ctx, &msg);
+                        } else {
+                            self.forget_file(i);
+                        }
+                    }
+                    self.refresh_git();
+                    self.start_check();
+                }
                 Msg::Check(mut problems, out) => {
                     // Pfade kommen relativ zur Cargo.toml, die Dateien hier relativ zum geöffneten Ordner
                     let root = self.root.clone().unwrap_or_default();
@@ -1288,12 +1305,20 @@ impl App {
                 return;
             }
         }
+        self.forget_file(i);
+    }
+
+    /// Datei aus Liste, Tabs und Änderungen nehmen (auf der Platte ist sie schon weg)
+    fn forget_file(&mut self, i: usize) {
         self.close(i);
         let file = self.files.remove(i);
         self.changes.retain(|c| c.path != file.path);
         self.rename = None;
+        if self.confirm_delete == Some(i) {
+            self.confirm_delete = None;
+        }
         // Alle Dateien dahinter sind eine Nummer nach vorne gerutscht
-        for k in self.tabs.iter_mut().chain(self.active.iter_mut()) {
+        for k in self.tabs.iter_mut().chain(self.active.iter_mut()).chain(self.confirm_delete.iter_mut()) {
             if *k > i {
                 *k -= 1;
             }
