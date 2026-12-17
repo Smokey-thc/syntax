@@ -493,7 +493,9 @@ mod tests {
     use super::*;
 
     fn test_wissen() -> Wissen {
-        let dir = std::env::temp_dir().join("syntax_analyse_test");
+        // eigener Ordner pro Test: parallele Tests würden sich die Dateien sonst halb überschreiben
+        let name = std::thread::current().name().unwrap_or("x").replace("::", "_");
+        let dir = std::env::temp_dir().join("syntax_analyse_test").join(name);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(
             dir.join("methoden.json"),
