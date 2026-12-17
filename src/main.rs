@@ -408,6 +408,7 @@ const EN: &[(&str, &str)] = &[
     ("Behoben in", "Fixed in"), ("Datei", "file"), ("Keine sicheren Korrekturen gefunden", "No safe fixes found"),
     ("wurde außerhalb geändert, deine Änderungen sind noch nicht gespeichert", "changed on disk, your changes are not saved yet"),
     ("wurde außerhalb gelöscht, deine Änderungen sind noch offen", "was deleted on disk, your changes are still open"),
+    ("↑↓ oder Maus wählen · Enter/Tab/Klick einsetzen · Esc schließen", "↑↓ or mouse to pick · Enter/Tab/click to insert · Esc to close"),
     ("↑↓ wählen · Enter/Tab einsetzen · Esc schließen", "↑↓ choose · Enter/Tab insert · Esc close"),
     ("Kein Cargo-Projekt gefunden: öffne den Ordner mit der Cargo.toml, dann prüft Syntax beim Speichern.", "No Cargo project found: open the folder with Cargo.toml, then Syntax checks on save."),
     ("prüft …", "checking …"), ("Alle beheben", "Fix all"),
@@ -542,6 +543,7 @@ struct App {
     complete_sel: usize,                                                // Autovervollständigung: gewählte Zeile
     complete_open: bool,                                                // Liste war im letzten Bild offen
     complete_skip: Option<usize>,                                       // mit Esc zugemacht an dieser Stelle
+    complete_click: Option<usize>,                                      // mit der Maus gewählt, wird im nächsten Bild eingesetzt
     create_focus: bool,
     files: Vec<File>,
     open_dirs: HashSet<String>,
@@ -625,6 +627,7 @@ impl Default for App {
             complete_sel: 0,
             complete_open: false,
             complete_skip: None,
+            complete_click: None,
             create_focus: false,
             files: Vec::new(),
             open_dirs: HashSet::new(),
@@ -2839,6 +2842,11 @@ impl App {
                 }
             });
         }
+        // Klick in die Liste: der Editor hatte kurz den Fokus verloren, jetzt wie Enter einsetzen
+        if let Some(k) = self.complete_click.take().filter(|_| ui.memory(|m| m.has_focus(id))) {
+            self.complete_sel = k;
+            comp_key = Some(3);
+        }
         let dirty = self.files[active].text != self.files[active].saved;
         let wissen = match &self.wissen {
             Some(Ok(w)) => Some(w),
@@ -2851,6 +2859,8 @@ impl App {
         let text = &mut self.files[active].text;
         let cursor = &mut self.cursor;
         let sel = &mut self.sel_lines;
+        #[cfg(neu)]
+        let erklaeren = self.explain;
         let out = scroll.show(&mut child, |ui| {
             let line_bg = ui.painter().add(Shape::Noop);
             let marks_bg = ui.painter().add(Shape::Noop);
@@ -2924,6 +2934,16 @@ impl App {
                 weiter.insert(start, gx + 28.0);
                 ui.interact(line, Id::unique(("problem", p.line, &p.msg)), Sense::hover()).on_hover_ui(|ui| problem_tip(ui, p, &t));
             }
+            // Maus über einem Wort: kurz erklären, was es tut (nicht in Fehlerzeilen, da steht der Fehler)
+            #[cfg(neu)]
+            if let (true, Some(w), Some(pos)) = (erklaeren, wissen, o.response.hover_pos()) {
+                let zeichen = o.galley.cursor_from_pos(pos - o.galley_pos).index.0;
+                if let Some((_, tip)) = neu::wort_erklaerung(w, o.galley.text(), zeichen).filter(|(n, _)| !err_lines.contains_key(n)) {
+                    Response::clone(&o.response).on_hover_ui_at_pointer(|ui| {
+                        ui.label(RichText::new(tip).size(13.0));
+                    });
+                }
+            }
             // Erklär-Hinweise: nur gemalt, nie Teil vom Text
             for (n, end, text) in &hints {
                 if err_lines.contains_key(n) {
@@ -2988,7 +3008,13 @@ impl App {
         });
         let (text_top, row_h) = out.inner;
         if let Some((pos, items)) = popup {
-            completion_popup(ui.ctx(), id, pos, &items, self.complete_sel, &t);
+            let _geklickt = completion_popup(ui.ctx(), id, pos, &items, self.complete_sel, &t);
+            #[cfg(neu)]
+            if let Some(k) = _geklickt {
+                self.complete_click = Some(k);
+                ui.memory_mut(|m| m.request_focus(id));
+                ui.ctx().request_repaint();
+            }
         }
 
         // Zeilennummern: nur die sichtbaren zeichnen
@@ -3255,14 +3281,19 @@ fn rename_word(text: &str, old: &str, new: &str) -> String {
 }
 
 /// Liste der Vorschläge unter dem Cursor: Methode und was sie tut
-fn completion_popup(ctx: &egui::Context, id: Id, pos: Pos2, items: &[(String, String)], sel: usize, t: &Theme) {
-    egui::Area::new(id.with("vorschlaege")).fixed_pos(pos).order(egui::Order::Foreground).interactable(false).show(ctx, |ui| {
+/// Zeichnet die Vorschlagsliste; mit neu.rs auch per Maus: gibt die angeklickte Zeile zurück.
+fn completion_popup(ctx: &egui::Context, id: Id, pos: Pos2, items: &[(String, String)], sel: usize, t: &Theme) -> Option<usize> {
+    let mut geklickt = None;
+    egui::Area::new(id.with("vorschlaege")).fixed_pos(pos).order(egui::Order::Foreground).interactable(cfg!(neu)).show(ctx, |ui| {
         Frame::new().fill(t.popup).corner_radius(8).inner_margin(4).show(ui, |ui| {
             ui.set_width(420.0);
             ui.spacing_mut().item_spacing.y = 0.0;
             for (k, (name, what)) in items.iter().enumerate() {
-                let (r, _) = ui.allocate_exact_size(vec2(420.0, 24.0), Sense::hover());
-                if k == sel {
+                let (r, resp) = ui.allocate_exact_size(vec2(420.0, 24.0), if cfg!(neu) { Sense::click() } else { Sense::hover() });
+                if resp.clicked() {
+                    geklickt = Some(k);
+                }
+                if k == sel || cfg!(neu) && resp.hovered() {
                     ui.painter().rect_filled(r, 5.0, t.selection);
                 }
                 let p = ui.painter().with_clip_rect(r);
@@ -3271,9 +3302,11 @@ fn completion_popup(ctx: &egui::Context, id: Id, pos: Pos2, items: &[(String, St
                 p.galley(pos2(r.left() + 8.0, r.center().y - g.size().y / 2.0), g, t.strong);
                 p.text(pos2(r.left() + 20.0 + w, r.center().y), Align2::LEFT_CENTER, what, FontId::proportional(12.0), t.dim);
             }
-            ui.label(RichText::new(tr("↑↓ wählen · Enter/Tab einsetzen · Esc schließen")).size(11.0).color(t.dim));
+            let hilfe = if cfg!(neu) { "↑↓ oder Maus wählen · Enter/Tab/Klick einsetzen · Esc schließen" } else { "↑↓ wählen · Enter/Tab einsetzen · Esc schließen" };
+            ui.label(RichText::new(tr(hilfe)).size(11.0).color(t.dim));
         });
     });
+    geklickt
 }
 
 /// "src/a/b.rs" -> ["src", "src/a"]: die Ordner, die im Baum offen sein müssen

@@ -209,6 +209,30 @@ pub fn zeile(w: &crate::analyse::Wissen, line: &str, datei: &str) -> Vec<crate::
     hs
 }
 
+/// Erklärung zum Wort unter der Maus: (Zeile ab 0, Text). `zeichen` zählt in Zeichen ab Dateianfang.
+pub fn wort_erklaerung(w: &crate::analyse::Wissen, datei: &str, zeichen: usize) -> Option<(usize, String)> {
+    let byte = datei.char_indices().nth(zeichen).map_or(datei.len(), |(b, _)| b);
+    let ist_wort = |z: char| z.is_alphanumeric() || z == '_';
+    let anfang = datei[..byte].rfind(|z: char| !ist_wort(z)).map_or(0, |i| i + datei[i..].chars().next().map_or(1, char::len_utf8));
+    let ende = datei[byte..].find(|z: char| !ist_wort(z)).map_or(datei.len(), |i| byte + i);
+    let wort = &datei[anfang..ende];
+    if wort.is_empty() || wort.starts_with(|z: char| z.is_ascii_digit()) {
+        return None;
+    }
+    let zeile_nr = datei[..anfang].matches('\n').count();
+    let zeile_start = datei[..anfang].rfind('\n').map_or(0, |i| i + 1);
+    let zeile_text = datei[zeile_start..].split('\n').next().unwrap_or("");
+    let methode = datei[..anfang].ends_with('.');
+    let passt = |code: &str| {
+        if methode {
+            return code == format!(".{wort}()");
+        }
+        code == wort || code == format!("{wort}!") || code.ends_with(&format!("::{wort}")) || code.split_whitespace().last() == Some(wort)
+    };
+    let h = w.zeile_in(zeile_text, datei).into_iter().find(|h| passt(&h.code))?;
+    Some((zeile_nr, format!("{}: {}", h.code, h.text)))
+}
+
 /// Typnamen in der Datenbank zu einem geschriebenen Typ, außen zuerst:
 /// `Arc<Mutex<Vec<u8>>>` → Arc, Mutex, Vec, slice; `AtomicUsize` → Atomic; `&[u8]` → slice
 fn kandidaten(typ: &str) -> Vec<String> {
@@ -312,6 +336,16 @@ mod tests {
         assert_eq!(hilfe("cannot find function `unWrap_or` in this scope"), ["meintest du `.unwrap_or()`? Methoden ruft man auf einem Wert auf: `wert.unwrap_or(…)`"]);
         assert_eq!(hilfe("cannot find function `unwrap_or` in this scope"), ["`unwrap_or` ist eine Methode, keine freie Funktion: `wert.unwrap_or(…)`"]);
         assert!(hilfe("cannot find function `berechne` in this scope").is_empty());
+    }
+
+    #[test]
+    fn erklaerung_unter_der_maus() {
+        let w = crate::analyse::tests::test_wissen();
+        let datei = "fn main() {\n    let mut v = Vec::new();\n    v.push(1);\n}\n";
+        let bei = |wort: &str| wort_erklaerung(&w, datei, datei[..datei.find(wort).unwrap()].chars().count() + 1);
+        assert_eq!(bei("push").map(|(n, t)| (n, t.starts_with(".push(): "))), Some((2, true)));
+        assert_eq!(bei("main"), Some((0, "fn main: definiert die Funktion `main`".to_owned())));
+        assert!(bei("1);").is_none(), "Zahlen erklärt man nicht");
     }
 
     #[test]

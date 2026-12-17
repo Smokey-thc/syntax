@@ -1398,10 +1398,10 @@ pub fn deutsch(msg: &str) -> Option<String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
-    fn test_wissen() -> Wissen {
+    pub(crate) fn test_wissen() -> Wissen {
         // eigener Ordner pro Test: parallele Tests würden sich die Dateien sonst halb überschreiben
         let name = std::thread::current().name().unwrap_or("x").replace("::", "_");
         let dir = std::env::temp_dir().join("syntax_analyse_test").join(name).join("_daten"); // Vault = Ordner darüber, pro Test eigener
