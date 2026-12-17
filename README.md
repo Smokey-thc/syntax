@@ -90,7 +90,7 @@ syntax-check erneut, bis "Keine Probleme." kommt.
 
 ## Selbst bauen
 
-Du brauchst nur [Rust](https://rustup.rs). Clippy ist nicht nötig: Syntax prüft die häufigsten Stilfehler selbst (`.len() == 0`, `== true`, unnötiges `return`, `format!` ohne Platzhalter, `&String`/`&Vec` als Parameter). Wer Clippy installiert hat, kann es in den Einstellungen zuschalten.
+Du brauchst nur [Rust](https://rustup.rs). Clippy ist nicht nötig: Syntax prüft über 50 Stil-Regeln selbst, die meisten mit Korrektur per Klick: `.len() == 0` → `.is_empty()`, `== true`, `== None`, `if … { true } else { false }`, `.filter(…).next()` → `.find(…)`, `.map(|x| *x)` → `.copied()`, `x = x + 1` → `x += 1`, `print!("…\n")` → `println!`, unnötiges `return`, `&String`/`&Vec`/`&Box` als Parameter und mehr. Wer Clippy installiert hat, kann es in den Einstellungen zuschalten.
 
 ```sh
 git clone https://github.com/Smokey-thc/syntax.git

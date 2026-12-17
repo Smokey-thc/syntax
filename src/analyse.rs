@@ -319,11 +319,8 @@ fn sieht_aus_wie_pfad(t: &str) -> bool {
 // shortcut: reine Text-Muster ohne Typwissen, darum nur eindeutige Fälle; für mehr Regeln Clippy zuschalten
 pub fn stil(path: &str, text: &str) -> Vec<crate::backend::Problem> {
     use crate::backend::{Edit, Fix, Problem};
-    static LEN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"([A-Za-z_][\w.]*(?:\(\))?)\.len\(\)\s*(==|!=|>)\s*0\b").unwrap());
-    static BOOL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"([A-Za-z_][\w.]*(?:\(\))?)\s*(==|!=)\s*(true|false)\b").unwrap());
-    static FORMAT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"format!\("((?:[^"\\{}]|\\.)*)"\)"#).unwrap());
     static RETURN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(\s*)return (.+);\s*$").unwrap());
-    static PTR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r":\s*&(String|Vec<([^<>]+)>)").unwrap());
+    static PTR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r":\s*&(String|Vec<([^<>]+)>|Box<([^<>]+)>)").unwrap());
 
     let lines: Vec<&str> = text.lines().collect();
     let indent = |l: &str| l.len() - l.trim_start().len();
@@ -331,8 +328,12 @@ pub fn stil(path: &str, text: &str) -> Vec<crate::backend::Problem> {
     for (n, line) in lines.iter().enumerate() {
         let code = code_teil(line);
         let ch = |b: usize| line[..b].chars().count();
-        // vor dem Treffer darf nichts stehen, das zum Ausdruck gehört (sonst fehlt beim `!` der Anfang)
-        let frei = |b: usize| !line[..b].ends_with(|c: char| c.is_alphanumeric() || matches!(c, '_' | '.' | ')' | ']' | '!'));
+        // Steht der Treffer für sich? Davor nur Anfang, Klammer, Komma, `=`, `&&` … sonst bindet z. B. `a + b == None` anders
+        let frei = |b: usize| {
+            let v = line[..b].trim_end();
+            let ok = ["(", ",", "=", "{", ";", "&&", "||", "|", "=>", "if", "while", "return", "assert!("];
+            (v.is_empty() || ok.iter().any(|e| v.ends_with(e))) && !v.ends_with("else")
+        };
         let mut add = |a: usize, b: usize, msg: &str, help: String, neu: String, sure: bool| {
             let (a, b) = (ch(a), ch(b));
             let edit = Edit { path: path.to_owned(), line: n, col: a, end_line: n, end_col: b, text: neu };
@@ -347,39 +348,36 @@ pub fn stil(path: &str, text: &str) -> Vec<crate::backend::Problem> {
                 fixes: vec![Fix { label: help, sure, edits: vec![edit] }],
             });
         };
-        for c in LEN.captures_iter(code) {
-            let (m, recv, op) = (c.get(0).unwrap(), &c[1], &c[2]);
-            if op == "==" {
-                let neu = format!("{recv}.is_empty()");
-                add(m.start(), m.end(), "length comparison to zero", format!("try: `{neu}`"), neu, true);
-            } else if frei(m.start()) {
-                let neu = format!("!{recv}.is_empty()");
-                add(m.start(), m.end(), "length comparison to zero", format!("try: `{neu}`"), neu, true);
+        for r in REGELN.iter() {
+            for c in r.re.captures_iter(code) {
+                let m = c.get(0).unwrap();
+                if r.merk.contains('!') && !frei(m.start()) {
+                    continue;
+                }
+                if let Some((x, y)) = r.merk.split_once('=').and_then(|(_, g)| Some((g[..1].parse::<usize>().ok()?, g[1..2].parse::<usize>().ok()?))) {
+                    if c.get(x).map(|m| m.as_str()) != c.get(y).map(|m| m.as_str()) {
+                        continue;
+                    }
+                }
+                let mut neu = String::new();
+                c.expand(r.neu, &mut neu);
+                let help = if neu.is_empty() { format!("remove this: `{}`", m.as_str()) } else { format!("try: `{}`", neu.trim()) };
+                add(m.start(), m.end(), r.en, help, neu, !r.merk.contains('?'));
             }
-        }
-        for c in BOOL.captures_iter(code) {
-            let (m, x) = (c.get(0).unwrap(), &c[1]);
-            let positiv = (&c[2] == "==") == (&c[3] == "true");
-            if !frei(m.start()) {
-                continue;
-            }
-            let msg = if &c[3] == "true" { "equality checks against true are unnecessary" } else { "equality checks against false can be replaced by a negation" };
-            let neu = if positiv { x.to_owned() } else { format!("!{x}") };
-            add(m.start(), m.end(), msg, format!("try: `{neu}`"), neu, true);
-        }
-        for c in FORMAT.captures_iter(code) {
-            let m = c.get(0).unwrap();
-            let neu = format!("\"{}\".to_string()", &c[1]);
-            add(m.start(), m.end(), "useless use of `format!`", format!("try: `{neu}`"), neu, true);
         }
         if line.trim_start().starts_with("fn ") || line.contains(" fn ") {
             for c in PTR.captures_iter(code) {
                 let m = c.get(1).unwrap();
-                let (alt, neu) = match c.get(2) {
-                    Some(t) => (format!("&Vec<{}>", t.as_str()), format!("&[{}]", t.as_str())),
-                    None => ("&String".to_owned(), "&str".to_owned()),
+                let (alt, neu) = match (c.get(2), c.get(3)) {
+                    (Some(t), _) => (format!("&Vec<{}>", t.as_str()), format!("&[{}]", t.as_str())),
+                    (_, Some(t)) => (format!("&Box<{}>", t.as_str()), format!("&{}", t.as_str())),
+                    _ => ("&String".to_owned(), "&str".to_owned()),
                 };
-                let msg = format!("writing `{alt}` instead of `{neu}` involves a new object where a slice will do");
+                let msg = if alt.starts_with("&Box") {
+                    format!("you seem to be trying to use `{alt}`. Consider using just `{neu}`")
+                } else {
+                    format!("writing `{alt}` instead of `{neu}` involves a new object where a slice will do")
+                };
                 add(m.start() - 1, m.end(), &msg, format!("change this to: `{neu}`"), neu, false);
             }
         }
@@ -397,6 +395,85 @@ pub fn stil(path: &str, text: &str) -> Vec<crate::backend::Problem> {
     }
     out
 }
+
+/// Eine Stil-Regel: Muster, Meldung wie bei Clippy, deutsch, Ersatz, Merkmale.
+struct Regel {
+    re: Regex,
+    en: &'static str,
+    neu: &'static str,
+    merk: &'static str,
+}
+
+/// `@` im Muster = einfacher Ausdruck wie `liste`, `self.werte` oder `a.b()` (Gruppe 1).
+/// Merkmale: "!" Treffer muss für sich stehen, "?" nicht sicher (nur Hinweis, kein --fix), "=23" Gruppe 2 und 3 gleich.
+const AUSDRUCK: &str = r"([A-Za-z_][\w.]*(?:\(\))?)";
+#[rustfmt::skip]
+const REGELN_ROH: &[(&str, &str, &str, &str, &str)] = &[
+    // Länge und Leere
+    (r"@\.len\(\)\s*==\s*0\b", "length comparison to zero", "Statt Länge mit 0 vergleichen: `.is_empty()` nehmen", "$1.is_empty()", "!"),
+    (r"@\.len\(\)\s*<\s*1\b", "length comparison to one", "Statt Länge mit 1 vergleichen: `.is_empty()` nehmen", "$1.is_empty()", "!"),
+    (r"@\.len\(\)\s*(?:!=\s*0|>\s*0|>=\s*1)\b", "length comparison to zero", "Statt Länge mit 0 vergleichen: `.is_empty()` nehmen", "!$1.is_empty()", "!"),
+    (r#"@\s*==\s*"""#, "comparison to empty slice", "Statt mit \"\" vergleichen: `.is_empty()` nehmen", "$1.is_empty()", "!"),
+    (r#"@\s*!=\s*"""#, "comparison to empty slice", "Statt mit \"\" vergleichen: `.is_empty()` nehmen", "!$1.is_empty()", "!"),
+    (r#"String::from\(""\)|""\.to_string\(\)|""\.to_owned\(\)"#, "empty String is being created manually", "Leerer String geht kürzer: `String::new()`", "String::new()", ""),
+    // Wahrheitswerte
+    (r"@\s*(?:==\s*true|!=\s*false)\b", "equality checks against true are unnecessary", "`== true` ist unnötig", "$1", "!"),
+    (r"@\s*(?:==\s*false|!=\s*true)\b", "equality checks against false can be replaced by a negation", "Statt `== false` einfach `!` davor", "!$1", "!"),
+    (r"\bif (.+?) \{ true \} else \{ false \}", "this if-then-else expression returns a bool literal", "`if … { true } else { false }` ist einfach die Bedingung", "$1", "!"),
+    (r"\bif (.+?) \{ false \} else \{ true \}", "this if-then-else expression returns a bool literal", "`if … { true } else { false }` ist einfach die Bedingung", "!($1)", "!"),
+    (r"!@\.is_some\(\)", "this boolean expression can be simplified", "Kürzer: `.is_none()` statt `!….is_some()`", "$1.is_none()", ""),
+    (r"!@\.is_none\(\)", "this boolean expression can be simplified", "Kürzer: `.is_some()` statt `!….is_none()`", "$1.is_some()", ""),
+    (r"!@\.is_ok\(\)", "this boolean expression can be simplified", "Kürzer: `.is_err()` statt `!….is_ok()`", "$1.is_err()", ""),
+    (r"!@\.is_err\(\)", "this boolean expression can be simplified", "Kürzer: `.is_ok()` statt `!….is_err()`", "$1.is_ok()", ""),
+    // Option und Result
+    (r"@\s*==\s*None\b", "binary comparison to literal `Option::None`", "Statt `== None`: `.is_none()` nehmen", "$1.is_none()", "!"),
+    (r"@\s*!=\s*None\b", "binary comparison to literal `Option::None`", "Statt `!= None`: `.is_some()` nehmen", "$1.is_some()", "!"),
+    (r"\b(if|while) let Some\(_\) = ([A-Za-z_][^{]*?)\s*\{\s*$", "redundant pattern matching, consider using `is_some()`", "Kürzer: `.is_some()` statt `let Some(_) =`", "$1 $2.is_some() {", ""),
+    (r"\b(if|while) let None = ([A-Za-z_][^{]*?)\s*\{\s*$", "redundant pattern matching, consider using `is_none()`", "Kürzer: `.is_none()` statt `let None =`", "$1 $2.is_none() {", ""),
+    (r"\b(if|while) let Ok\(_\) = ([A-Za-z_][^{]*?)\s*\{\s*$", "redundant pattern matching, consider using `is_ok()`", "Kürzer: `.is_ok()` statt `let Ok(_) =`", "$1 $2.is_ok() {", ""),
+    (r"\b(if|while) let Err\(_\) = ([A-Za-z_][^{]*?)\s*\{\s*$", "redundant pattern matching, consider using `is_err()`", "Kürzer: `.is_err()` statt `let Err(_) =`", "$1 $2.is_err() {", ""),
+    (r"\.unwrap_or\((?:Vec::new\(\)|String::new\(\)|Default::default\(\))\)", "use of `unwrap_or` to construct default value", "Kürzer: `.unwrap_or_default()`", ".unwrap_or_default()", ""),
+    (r"\.unwrap_or_else\((?:Vec::new|String::new|Default::default)\)", "use of `unwrap_or_else` to construct default value", "Kürzer: `.unwrap_or_default()`", ".unwrap_or_default()", ""),
+    (r"\.ok\(\)\.expect\(", "called `ok().expect()` on a `Result` value", "`.ok()` vor `.expect(…)` ist unnötig", ".expect(", "?"),
+    // Iteratoren
+    (r"\.nth\(0\)", "called `.nth(0)` on a `std::iter::Iterator`, when `.next()` is equivalent", "`.nth(0)` ist einfach `.next()`", ".next()", ""),
+    (r"\.get\(0\)", "accessing first element with `get(0)`", "`.get(0)` ist einfach `.first()`", ".first()", "?"),
+    (r"\.filter\(((?:[^()]|\([^()]*\))*)\)\.next\(\)", "called `filter(..).next()` on an `Iterator`. This is more succinctly expressed by calling `.find(..)` instead", "`.filter(…).next()` ist einfach `.find(…)`", ".find($1)", ""),
+    (r"\.map\(((?:[^()]|\([^()]*\))*)\)\.flatten\(\)", "called `map(..).flatten()` on `Iterator`", "`.map(…).flatten()` ist einfach `.flat_map(…)`", ".flat_map($1)", "?"),
+    (r"\.find\((\|(?:[^()]|\([^()]*\))*)\)\.is_some\(\)", "called `is_some()` after searching an `Iterator` with `find`", "`.find(…).is_some()` ist einfach `.any(…)`", ".any($1)", "?"),
+    (r"\.position\((\|(?:[^()]|\([^()]*\))*)\)\.is_some\(\)", "called `is_some()` after searching an `Iterator` with `position`", "`.position(…).is_some()` ist einfach `.any(…)`", ".any($1)", "?"),
+    (r"\.collect::<Vec<_>>\(\)\.len\(\)", "avoid using `collect()` when not needed", "Erst sammeln, dann zählen ist unnötig: `.count()`", ".count()", ""),
+    (r"\.iter\(\)\.count\(\)", "called `.iter().count()` on a collection", "`.iter().count()` ist einfach `.len()`", ".len()", "?"),
+    (r"\.into_iter\(\)\.count\(\)", "called `.into_iter().count()` on a collection", "`.into_iter().count()` ist einfach `.len()`", ".len()", "?"),
+    (r"\.map\(\|(\w+)\|\s*(\w+)\.clone\(\)\)", "you are using an explicit closure for cloning elements", "Kürzer: `.cloned()`", ".cloned()", "=12"),
+    (r"\.map\(\|(\w+)\|\s*\*(\w+)\)", "you are using an explicit closure for copying elements", "Kürzer: `.copied()`", ".copied()", "=12"),
+    (r"\.map\(\|(\w+)\|\s*(\w+)\)", "unnecessary map of the identity function", "`.map(|x| x)` tut nichts und kann weg", "", "=12"),
+    (r"\.skip\(0\)", "this call to `skip` does nothing", "`.skip(0)` tut nichts und kann weg", "", ""),
+    // Strings
+    (r#"format!\("((?:[^"\\{}]|\\.)*)"\)"#, "useless use of `format!`", "`format!` ohne Platzhalter ist unnötig", r#""$1".to_string()"#, ""),
+    (r"\.bytes\(\)\.count\(\)", "using long and hard to read `.bytes().count()`", "`.bytes().count()` ist einfach `.len()`", ".len()", ""),
+    (r"\.as_bytes\(\)\.len\(\)", "needless call to `as_bytes()`", "`.as_bytes()` ist hier unnötig", ".len()", ""),
+    (r"\.trim\(\)\.split_whitespace\(\)", "found call to `str::trim` before `str::split_whitespace`", "`.trim()` vor `.split_whitespace()` ist unnötig", ".split_whitespace()", ""),
+    (r"\.chars\(\)\.next\(\)\s*==\s*Some\(('(?:[^'\\]|\\.)')\)", "you should use the `starts_with` method", "Kürzer: `.starts_with(…)`", ".starts_with($1)", ""),
+    (r"\.chars\(\)\.last\(\)\s*==\s*Some\(('(?:[^'\\]|\\.)')\)", "you should use the `ends_with` method", "Kürzer: `.ends_with(…)`", ".ends_with($1)", ""),
+    (r#"\.push_str\("([^"\\']|\\[nt\\])"\)"#, "calling `push_str()` using a single-character string literal", "Ein Zeichen: `.push('…')` statt `.push_str(\"…\")`", ".push('$1')", ""),
+    (r"\.to_string\(\)\.to_string\(\)", "redundant clone", "Das zweite `.to_string()` ist unnötig", ".to_string()", ""),
+    (r"\.clone\(\)\.clone\(\)", "redundant clone", "Das zweite `.clone()` ist unnötig", ".clone()", ""),
+    // Ausgabe
+    (r#"\b(e?)println!\(""\)"#, "empty string literal in `println!`", "`println!(\"\")` geht kürzer: `println!()`", "${1}println!()", ""),
+    (r#"\b(e?)print!\("((?:[^"\\]|\\.)*?)\\n""#, "using `print!()` with a format string that ends in a single newline", "Statt `\\n` am Ende: `println!` nehmen", r#"${1}println!("$2""#, ""),
+    // Sonstiges
+    (r"^(\s*)([A-Za-z_][\w.]*) = ([A-Za-z_][\w.]*) ([-+*/%]) ([\w.]+);", "manual implementation of an assign operation", "Kürzer: `x += …` statt `x = x + …`", "$1$2 $4= $5;", "=23"),
+    (r"\b(?:std::)?mem::replace\((&mut [^,()]+),\s*(?:Default::default\(\)|Vec::new\(\)|String::new\(\))\)", "replacing a value of type `T` with `T::default()` is better expressed using `std::mem::take`", "Kürzer: `std::mem::take(…)`", "std::mem::take($1)", ""),
+    (r"\b(\w+) as (\w+) as (\w+)\b", "casting twice in a row", "Doppelt umwandeln: prüf, ob ein `as` reicht", "$1 as $3", "?"),
+];
+
+static REGELN: LazyLock<Vec<Regel>> = LazyLock::new(|| {
+    REGELN_ROH
+        .iter()
+        .map(|&(m, en, _, neu, merk)| Regel { re: Regex::new(&m.replace('@', AUSDRUCK)).unwrap(), en, neu, merk })
+        .collect()
+});
 
 /// Zeile ohne Kommentar am Ende; Zeilen mit offenem String (mehrzeilig) werden nicht geprüft.
 fn code_teil(line: &str) -> &str {
@@ -457,6 +534,7 @@ pub fn deutsch(msg: &str) -> Option<String> {
             (r"^equality checks against false can be replaced by a negation$", "Statt `== false` einfach `!` davor"),
             (r"^useless use of `format!`$", "`format!` ohne Platzhalter ist unnötig"),
             (r"^writing `&(String|Vec)(.*)` instead of `(.+)` involves a new object where a slice will do$", "Parameter `&$1$2`: besser `$3`, das nimmt mehr an"),
+            (r"^you seem to be trying to use `&Box<(.+)>`. Consider using just `&(.+)`$", "Parameter `&Box<$1>`: besser einfach `&$2`"),
             (r"^used `unwrap\(\)` on (.+)$", "`unwrap()` stürzt ab, wenn hier kein Wert ist"),
             (r"^called `(.+)` on (.+)$", "`$1` geht einfacher"),
             // Hilfe-Texte
@@ -485,7 +563,12 @@ pub fn deutsch(msg: &str) -> Option<String> {
         .collect()
     });
     let msg = msg.trim();
-    MUSTER.iter().find(|(re, _)| re.is_match(msg)).map(|(re, de)| re.replace(msg, *de).into_owned())
+    // eigene Stil-Regeln zuerst: deren Text ist genauer als die allgemeinen Muster
+    REGELN_ROH
+        .iter()
+        .find(|r| r.1 == msg)
+        .map(|r| r.2.to_owned())
+        .or_else(|| MUSTER.iter().find(|(re, _)| re.is_match(msg)).map(|(re, de)| re.replace(msg, *de).into_owned()))
 }
 
 #[cfg(test)]
@@ -554,6 +637,80 @@ mod tests {
         assert!(fixed.contains("    ok\n}") && fixed.contains("if v.is_empty() { return false; }"), "{fixed}");
         assert!(stil("a.rs", "let x = y == true;\nlet z = a.b() != false;").iter().map(|p| &p.fixes[0].edits[0].text).eq(["y", "a.b()"]));
         assert!(deutsch("useless use of `format!`").is_some());
+    }
+
+    /// Wendet alle sicheren Korrekturen einer Zeile an.
+    fn korrigiert(zeile: &str) -> String {
+        let p = stil("a.rs", zeile);
+        let e: Vec<_> = p.iter().filter(|p| p.fixes[0].sure).map(|p| &p.fixes[0].edits[0]).collect();
+        crate::backend::apply_edits(zeile, &e)
+    }
+
+    #[test]
+    fn stil_regeln() {
+        let faelle = [
+            ("if v.len() < 1 {", "if v.is_empty() {"),
+            ("let a = name == \"\";", "let a = name.is_empty();"),
+            ("let a = name != \"\";", "let a = !name.is_empty();"),
+            ("let t = String::from(\"\");", "let t = String::new();"),
+            ("let b = if x > 3 { true } else { false };", "let b = x > 3;"),
+            ("let b = if ok { false } else { true };", "let b = !(ok);"),
+            ("if !wert.is_some() {", "if wert.is_none() {"),
+            ("if !r.is_ok() {", "if r.is_err() {"),
+            ("if wert == None {", "if wert.is_none() {"),
+            ("if self.wert != None {", "if self.wert.is_some() {"),
+            ("if let Some(_) = map.get(&k) {", "if map.get(&k).is_some() {"),
+            ("while let Ok(_) = rx.recv() {", "while rx.recv().is_ok() {"),
+            ("let v = o.unwrap_or(Vec::new());", "let v = o.unwrap_or_default();"),
+            ("let v = o.unwrap_or_else(String::new);", "let v = o.unwrap_or_default();"),
+            ("let e = it.nth(0);", "let e = it.next();"),
+            ("let g = v.iter().filter(|x| **x > 2).next();", "let g = v.iter().find(|x| **x > 2);"),
+            ("let n = v.iter().map(|x| x * 2).collect::<Vec<_>>().len();", "let n = v.iter().map(|x| x * 2).count();"),
+            ("let k: Vec<String> = v.iter().map(|s| s.clone()).collect();", "let k: Vec<String> = v.iter().cloned().collect();"),
+            ("let k: Vec<i32> = v.iter().map(|x| *x).collect();", "let k: Vec<i32> = v.iter().copied().collect();"),
+            ("let k: Vec<i32> = v.into_iter().map(|x| x).collect();", "let k: Vec<i32> = v.into_iter().collect();"),
+            ("for x in v.iter().skip(0) {", "for x in v.iter() {"),
+            ("let n = s.bytes().count();", "let n = s.len();"),
+            ("let n = s.as_bytes().len();", "let n = s.len();"),
+            ("let w = s.trim().split_whitespace();", "let w = s.split_whitespace();"),
+            ("if s.chars().next() == Some('a') {", "if s.starts_with('a') {"),
+            ("if s.chars().last() == Some('!') {", "if s.ends_with('!') {"),
+            ("s.push_str(\"!\");", "s.push('!');"),
+            ("let t = s.to_string().to_string();", "let t = s.to_string();"),
+            ("println!(\"\");", "println!();"),
+            ("print!(\"hallo {}\\n\", x);", "println!(\"hallo {}\", x);"),
+            ("eprint!(\"kaputt\\n\");", "eprintln!(\"kaputt\");"),
+            ("    zahl = zahl + 1;", "    zahl += 1;"),
+            ("    self.summe = self.summe * faktor;", "    self.summe *= faktor;"),
+            ("let alt = std::mem::replace(&mut self.liste, Vec::new());", "let alt = std::mem::take(&mut self.liste);"),
+        ];
+        for (rein, raus) in faelle {
+            assert_eq!(korrigiert(rein), raus, "Regel für: {rein}");
+        }
+        // Fallen: hier darf sich nichts ändern
+        for bleibt in [
+            "let c = a + b == None;",                  // == bindet schwächer als +
+            "} else if x { true } else { false }",      // `else x` wäre kaputt
+            "x = x + y * 2;",                           // rechts mehr als ein Wert
+            "let n = s.find(\"x\").is_some();",         // str::find, kein Iterator
+            "let t = format!(\"{}\", x);",              // hat Platzhalter
+            "let s = \"x.len() == 0\";",                // im Text
+            "let a = x.len() == 0; // v.len() == 0",   // Kommentar zählt nicht, Code schon
+            "let k = v.iter().map(|x| y).collect();",   // anderer Name: kein identity-map
+        ] {
+            let p = stil("a.rs", bleibt);
+            let erlaubt = bleibt.starts_with("let a = x.len()") && p.len() == 1;
+            assert!(p.is_empty() || erlaubt, "{bleibt}: {:?}", p.iter().map(|p| &p.msg).collect::<Vec<_>>());
+        }
+        // Unsichere Regeln melden sich, ändern aber nichts
+        let p = stil("a.rs", "let n = v.iter().count();");
+        assert_eq!((p.len(), p[0].fixes[0].sure), (1, false));
+        // Jede Meldung hat eine deutsche Übersetzung
+        for r in REGELN_ROH {
+            assert!(deutsch(r.1).is_some(), "keine Übersetzung: {}", r.1);
+        }
+        assert!(REGELN_ROH.len() >= 49);
+        assert_eq!(deutsch("called `.nth(0)` on a `std::iter::Iterator`, when `.next()` is equivalent").unwrap(), "`.nth(0)` ist einfach `.next()`");
     }
 
     #[test]

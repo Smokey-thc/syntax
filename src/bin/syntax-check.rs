@@ -50,10 +50,18 @@ fn main() {
     let clippy = use_clippy && backend::has_clippy();
     let (mut problems, mut out) = check(&root, clippy);
     if fix {
-        let n = fix_sure(&root, &problems);
+        // mehrere Runden: eine Korrektur kann die nächste möglich machen, z. B. `if x.len() > 0 { true } else { false }`
+        let mut n = 0;
+        for _ in 0..5 {
+            let k = fix_sure(&root, &problems);
+            if k == 0 {
+                break;
+            }
+            n += k;
+            (problems, out) = check(&root, clippy);
+        }
         if n > 0 {
             println!("{n} {} {}", if english { "fixes applied" } else { "Korrekturen eingesetzt" }, if english { "automatically." } else { "von Syntax selbst." });
-            (problems, out) = check(&root, clippy);
         }
     }
     let lies = |path: &str, a: usize, b: usize| {
