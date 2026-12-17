@@ -124,7 +124,7 @@ Der Analysierer liest seine Datenbank (`methoden.json` und `syntax.json`) aus `D
 - [x] Beheben per Klick, Neuladen bei Änderungen, Autovervollständigung
 - [x] Einstellungen mit Farbschemas, Schriften, Tastenkürzeln, Sprache und GitHub
 - [x] Website auf [syntax-editor.app](https://syntax-editor.app), mit Kategorie-Tabs auf dem Handy
-- [x] Quellcode auf GitHub
+- [x] Quellcode auf GitHub, Lizenz: nutzen ja, verkaufen nein
 
 **Als Nächstes**
 - [ ] Stil-Regeln, die über mehrere Zeilen gehen (z. B. `match` mit nur einem Zweig → `if let`)
@@ -141,7 +141,6 @@ Der Analysierer liest seine Datenbank (`methoden.json` und `syntax.json`) aus `D
 - [ ] Unterstützung für **Python**, **JavaScript** und **C#**
 - [ ] Download und Updates über die Website
 - [ ] Impressum und Datenschutz für die Website
-- [ ] Lizenz festlegen
 
 ## Mitgemacht
 
@@ -149,4 +148,10 @@ Die Idee zu Syntax ist zusammen mit [@RaZeNMaster](https://github.com/RaZeNMaste
 
 ## Lizenz
 
-Noch keine Lizenz festgelegt. Bis dahin gilt: Alle Rechte vorbehalten.
+Syntax steht unter der [PolyForm Noncommercial License 1.0.0](LICENSE.md).
+
+- ✅ **Erlaubt:** Syntax kostenlos nutzen, den Code lesen, ändern und weitergeben, für private Projekte, zum Lernen, an Schulen und Unis und in gemeinnützigen Organisationen
+- ❌ **Nicht erlaubt:** Syntax oder Teile davon kommerziell nutzen, also verkaufen, in bezahlte Produkte einbauen oder in einer Firma für Geld damit arbeiten
+- Wer Syntax weitergibt, muss die Lizenz und den Copyright-Hinweis mitgeben
+
+Für eine kommerzielle Nutzung frag einfach an.

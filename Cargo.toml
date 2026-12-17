@@ -3,6 +3,7 @@ name = "syntax"
 version = "0.1.0"
 edition = "2021"
 default-run = "syntax"
+license = "PolyForm-Noncommercial-1.0.0"
 
 [dependencies]
 eframe = "0.38.0"
