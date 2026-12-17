@@ -18,6 +18,7 @@ pub enum Msg {
     Changed(Vec<(String, String, bool)>), // (Pfad, Text, crlf) von Dateien, die sich auf der Platte geändert haben
 }
 
+#[derive(Clone)]
 pub struct Problem {
     pub path: String,
     pub line: usize, // ab 0 gezählt
@@ -294,7 +295,8 @@ pub fn kill_tree(pid: u32) {
 pub fn cargo_check(root: PathBuf, clippy: bool, tx: Sender<Msg>, wake: Wake) {
     std::thread::spawn(move || {
         let tool = if clippy { "clippy" } else { "check" };
-        let out = command("cargo").args([tool, "--message-format=json"]).current_dir(&root).output();
+        // --all-targets: auch Tests, Beispiele und Benchmarks prüfen, sonst bleiben Fehler dort unsichtbar
+        let out = command("cargo").args([tool, "--all-targets", "--message-format=json"]).current_dir(&root).output();
         let msg = match out {
             Ok(out) => {
                 let (mut problems, mut text) = parse_check(&String::from_utf8_lossy(&out.stdout));

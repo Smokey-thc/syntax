@@ -51,22 +51,63 @@ fn main() {
     let (mut problems, mut out) = check(&root, clippy);
     if fix {
         // mehrere Runden: eine Korrektur kann die nächste möglich machen, z. B. `if x.len() > 0 { true } else { false }`
-        let mut n = 0;
+        // Sicherheitsnetz: hat eine geänderte Datei mehr Fehler als ganz am Anfang, kommt ihr Original zurück.
+        // So lange prüfen, bis alles stabil ist: ein Fehler in lib.rs versteckt sonst Fehler in den Tests.
+        let fehler = |ps: &[Problem], path: &str| ps.iter().filter(|p| p.is_error && p.path == path).count();
+        let basis = problems.clone();
+        let mut original: std::collections::HashMap<String, (String, bool, usize)> = std::collections::HashMap::new();
+        let mut gesperrt = std::collections::HashSet::new();
+        let mut zurueck = 0;
         for _ in 0..5 {
-            let k = fix_sure(&root, &problems);
-            if k == 0 {
+            let geaendert = fix_sure(&root, &problems, &gesperrt);
+            if geaendert.is_empty() {
                 break;
             }
-            n += k;
+            for (path, alt, crlf, k) in geaendert {
+                original.entry(path).or_insert((alt, crlf, 0)).2 += k;
+            }
             (problems, out) = check(&root, clippy);
+            loop {
+                let schlecht: Vec<String> = original.keys().filter(|p| fehler(&problems, p) > fehler(&basis, p)).cloned().collect();
+                if schlecht.is_empty() {
+                    break;
+                }
+                for path in schlecht {
+                    let (alt, crlf, k) = original.remove(&path).unwrap();
+                    if backend::save(&root, &path, &alt, crlf).is_ok() {
+                        zurueck += k;
+                    }
+                    gesperrt.insert(path);
+                }
+                (problems, out) = check(&root, clippy);
+            }
         }
+        let n: usize = original.values().map(|(_, _, k)| k).sum();
         if n > 0 {
-            println!("{n} {} {}", if english { "fixes applied" } else { "Korrekturen eingesetzt" }, if english { "automatically." } else { "von Syntax selbst." });
+            let wort = match (english, n) {
+                (true, 1) => "fix applied",
+                (true, _) => "fixes applied",
+                (false, 1) => "Korrektur eingesetzt",
+                (false, _) => "Korrekturen eingesetzt",
+            };
+            println!("{n} {wort} {}", if english { "automatically." } else { "von Syntax selbst." });
+        }
+        if zurueck > 0 {
+            if english {
+                println!("{zurueck} fix(es) undone: they would have caused new errors.");
+            } else {
+                println!("{zurueck} {} zurückgenommen: sie hätten neue Fehler gemacht.", if zurueck == 1 { "Korrektur" } else { "Korrekturen" });
+            }
         }
     }
+    // jede Datei nur einmal lesen: bei vielen Meldungen in einer großen Datei wird es sonst quadratisch langsam
+    let dateien = std::cell::RefCell::new(std::collections::HashMap::<String, Option<Vec<String>>>::new());
     let lies = |path: &str, a: usize, b: usize| {
-        let text = std::fs::read_to_string(root.join(path)).ok()?;
-        Some(text.lines().skip(a).take(b - a + 1).map(str::to_owned).collect())
+        let mut cache = dateien.borrow_mut();
+        let zeilen = cache.entry(path.to_owned()).or_insert_with(|| {
+            std::fs::read_to_string(root.join(path)).ok().map(|t| t.lines().map(str::to_owned).collect())
+        });
+        Some(zeilen.as_ref()?.iter().skip(a).take(b - a + 1).cloned().collect())
     };
     let text = kompakt(&problems, english, lies);
     if problems.is_empty() && out.iter().any(|l| l.contains("error")) {
@@ -90,7 +131,10 @@ fn erklaeren(ziel: &str, db: &Path) -> Result<String, String> {
     };
     let text = std::fs::read_to_string(datei).map_err(|e| format!("{datei}: {e}"))?;
     let alle: Vec<&str> = text.lines().collect();
-    if von > bis || bis > alle.len() {
+    if von > bis {
+        return Err(format!("Bereich rückwärts: {von}-{bis}, gemeint ist wohl {bis}-{von}"));
+    }
+    if bis > alle.len() {
         return Err(format!("{datei} hat nur {} Zeilen", alle.len()));
     }
     let w = analyse::Wissen::laden(db).map_err(|e| format!("Datenbank fehlt ({}): {e}", db.display()))?;
@@ -122,22 +166,24 @@ fn check(root: &Path, clippy: bool) -> (Vec<Problem>, Vec<String>) {
     }
 }
 
-/// Setzt pro Problem die erste sichere Korrektur ein (rustc: "MachineApplicable") und speichert. Gibt die Anzahl zurück.
-fn fix_sure(root: &Path, problems: &[Problem]) -> usize {
-    let fixes: Vec<&backend::Fix> = problems.iter().filter_map(|p| p.fixes.iter().find(|f| f.sure)).collect();
+/// Setzt pro Problem die erste sichere Korrektur ein (rustc: "MachineApplicable") und speichert.
+/// Gibt je geänderter Datei zurück: Pfad, alter Text, CRLF, Anzahl Korrekturen.
+fn fix_sure(root: &Path, problems: &[Problem], gesperrt: &std::collections::HashSet<String>) -> Vec<(String, String, bool, usize)> {
+    let fixes: Vec<&backend::Fix> = problems.iter().filter(|p| !gesperrt.contains(&p.path)).filter_map(|p| p.fixes.iter().find(|f| f.sure)).collect();
     let mut paths: Vec<&str> = fixes.iter().flat_map(|f| f.edits.iter().map(|e| e.path.as_str())).collect();
     paths.sort_unstable();
     paths.dedup();
-    let mut n = 0;
+    let mut out = Vec::new();
     for path in paths {
         let Some((text, crlf)) = backend::read_text(&root.join(path)) else { continue };
         let edits: Vec<&backend::Edit> = fixes.iter().flat_map(|f| &f.edits).filter(|e| e.path == path).collect();
         let new = backend::apply_edits(&text, &edits);
         if new != text && backend::save(root, path, &new, crlf).is_ok() {
-            n += fixes.iter().filter(|f| f.edits.iter().any(|e| e.path == path)).count();
+            let k = fixes.iter().filter(|f| f.edits.iter().any(|e| e.path == path)).count();
+            out.push((path.to_owned(), text, crlf, k));
         }
     }
-    n
+    out
 }
 
 /// Eine Zeile pro Problem, gleiche Meldungen nur einmal, am Ende die Summe.
@@ -147,6 +193,7 @@ const MAX_CODE: usize = 8;
 fn kompakt(problems: &[Problem], english: bool, code: impl Fn(&str, usize, usize) -> Option<Vec<String>>) -> String {
     let tr = |s: &str| if english { s.to_owned() } else { analyse::deutsch(s).unwrap_or_else(|| s.to_owned()) };
     let mut lines: Vec<String> = Vec::new();
+    let mut schon = std::collections::HashSet::new(); // gleiche Meldung nur einmal, ohne die Liste jedes Mal zu durchsuchen
     let (mut e, mut w) = (0, 0);
     // Fehler zuerst: die sind wichtiger als Warnungen
     for p in problems.iter().filter(|p| p.is_error).chain(problems.iter().filter(|p| !p.is_error)) {
@@ -161,7 +208,7 @@ fn kompakt(problems: &[Problem], english: bool, code: impl Fn(&str, usize, usize
         if let Some(h) = p.help.first() {
             line += &format!(" | {}: {}", if english { "fix" } else { "Lösung" }, tr(h));
         }
-        if !lines.contains(&line) {
+        if schon.insert(line.clone()) {
             lines.push(line);
             // Betroffene Codezeilen eingerückt darunter; bei mehreren Zeilen mit Zeilennummer
             let code_lines = code(&p.path, p.line, p.end).unwrap_or_default();
@@ -212,6 +259,7 @@ mod tests {
         assert!(out.contains(".push(): fügt ein Element hinten an"), "{out}");
         assert!(erklaeren(&format!("{d}:9"), &dir).unwrap_err().contains("nur 5 Zeilen"));
         assert!(erklaeren(&format!("{d}:x"), &dir).is_err());
+        assert!(erklaeren(&format!("{d}:3-2"), &dir).unwrap_err().contains("rückwärts"));
     }
 
     fn p(line: usize, msg: &str, help: &[&str], is_error: bool) -> Problem {

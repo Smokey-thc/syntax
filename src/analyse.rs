@@ -322,11 +322,17 @@ pub fn stil(path: &str, text: &str) -> Vec<crate::backend::Problem> {
     static RETURN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(\s*)return (.+);\s*$").unwrap());
     static PTR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r":\s*&(String|Vec<([^<>]+)>|Box<([^<>]+)>)").unwrap());
 
-    let lines: Vec<&str> = text.lines().collect();
+    let lines: Vec<&str> = text.split('\n').collect();
+    let art = textarten(text);
     let indent = |l: &str| l.len() - l.trim_start().len();
     let mut out = Vec::new();
+    let mut anfang = 0; // Byte, an dem die Zeile im ganzen Text beginnt
     for (n, line) in lines.iter().enumerate() {
-        let code = code_teil(line);
+        let art = &art[anfang..anfang + line.len()];
+        anfang += line.len() + 1;
+        // Code bis zum Kommentar; Treffer, die in einem String oder Zeichen anfangen, zählen nicht
+        let code = &line[..art.iter().position(|&a| a == KOMMENTAR).unwrap_or(line.len())];
+        let im_text = |b: usize| art.get(b).is_some_and(|&a| a != CODE);
         let ch = |b: usize| line[..b].chars().count();
         // Steht der Treffer für sich? Davor nur Anfang, Klammer, Komma, `=`, `&&` … sonst bindet z. B. `a + b == None` anders
         let frei = |b: usize| {
@@ -351,9 +357,20 @@ pub fn stil(path: &str, text: &str) -> Vec<crate::backend::Problem> {
         for r in REGELN.iter() {
             for c in r.re.captures_iter(code) {
                 let m = c.get(0).unwrap();
-                if r.merk.contains('!') && !frei(m.start()) {
+                if im_text(m.start()) || r.merk.contains('!') && !frei(m.start()) {
                     continue;
                 }
+                // `x == false.into()` oder `x == false as Bool` ist kein Vergleich mit dem Literal
+                let rest = &code[m.end()..];
+                let literal_am_ende = m.as_str().ends_with(|c: char| c.is_alphanumeric() || c == '"');
+                if literal_am_ende && (rest.starts_with(['.', '(', ':']) || rest.trim_start().starts_with("as ")) {
+                    continue;
+                }
+                let ausdruck = if r.re.as_str().starts_with(AUSDRUCK) || r.re.as_str().starts_with(&format!("!{AUSDRUCK}")) { c.get(1).map(|m| m.as_str()) } else { None };
+                if ausdruck == Some("self") || c.get(1).is_some_and(|g| g.as_str().starts_with("let ")) {
+                    continue; // `self.len() == 0` steckt oft in is_empty() selbst; `if let … { true }` ist kein bool
+                }
+                let unsicher = r.merk.contains('?') || ausdruck.is_some_and(|a| a.contains('('));
                 if let Some((x, y)) = r.merk.split_once('=').and_then(|(_, g)| Some((g[..1].parse::<usize>().ok()?, g[1..2].parse::<usize>().ok()?))) {
                     if c.get(x).map(|m| m.as_str()) != c.get(y).map(|m| m.as_str()) {
                         continue;
@@ -362,12 +379,15 @@ pub fn stil(path: &str, text: &str) -> Vec<crate::backend::Problem> {
                 let mut neu = String::new();
                 c.expand(r.neu, &mut neu);
                 let help = if neu.is_empty() { format!("remove this: `{}`", m.as_str()) } else { format!("try: `{}`", neu.trim()) };
-                add(m.start(), m.end(), r.en, help, neu, !r.merk.contains('?'));
+                add(m.start(), m.end(), r.en, help, neu, !unsicher);
             }
         }
         if line.trim_start().starts_with("fn ") || line.contains(" fn ") {
             for c in PTR.captures_iter(code) {
                 let m = c.get(1).unwrap();
+                if im_text(m.start()) || m.as_str().contains(['\'', '+']) {
+                    continue; // `&Box<'a, T>` (eigener Speicher) und `&Box<dyn A + B>` lassen sich nicht einfach umschreiben
+                }
                 let (alt, neu) = match (c.get(2), c.get(3)) {
                     (Some(t), _) => (format!("&Vec<{}>", t.as_str()), format!("&[{}]", t.as_str())),
                     (_, Some(t)) => (format!("&Box<{}>", t.as_str()), format!("&{}", t.as_str())),
@@ -382,7 +402,7 @@ pub fn stil(path: &str, text: &str) -> Vec<crate::backend::Problem> {
             }
         }
         // `return x;` als letzte Zeile einer Funktion
-        if let Some(c) = RETURN.captures(code) {
+        if let Some(c) = RETURN.captures(code).filter(|c| !im_text(c[1].len())) {
             let i = c[1].len();
             let next = lines[n + 1..].iter().find(|l| !l.trim().is_empty());
             let zu = next.filter(|l| l.trim() == "}" && indent(l) < i).map(|l| indent(l));
@@ -406,6 +426,8 @@ struct Regel {
 
 /// `@` im Muster = einfacher Ausdruck wie `liste`, `self.werte` oder `a.b()` (Gruppe 1).
 /// Merkmale: "!" Treffer muss für sich stehen, "?" nicht sicher (nur Hinweis, kein --fix), "=23" Gruppe 2 und 3 gleich.
+/// Für alle `@`-Regeln gilt außerdem: bei `self` nie (oft steckt man gerade in `is_empty()` selbst, das gäbe eine
+/// Endlos-Rekursion), und endet `@` mit einem Methodenaufruf, ist der Typ unbekannt, also nur Hinweis.
 const AUSDRUCK: &str = r"([A-Za-z_][\w.]*(?:\(\))?)";
 #[rustfmt::skip]
 const REGELN_ROH: &[(&str, &str, &str, &str, &str)] = &[
@@ -437,7 +459,6 @@ const REGELN_ROH: &[(&str, &str, &str, &str, &str)] = &[
     (r"\.ok\(\)\.expect\(", "called `ok().expect()` on a `Result` value", "`.ok()` vor `.expect(…)` ist unnötig", ".expect(", "?"),
     // Iteratoren
     (r"\.nth\(0\)", "called `.nth(0)` on a `std::iter::Iterator`, when `.next()` is equivalent", "`.nth(0)` ist einfach `.next()`", ".next()", ""),
-    (r"\.get\(0\)", "accessing first element with `get(0)`", "`.get(0)` ist einfach `.first()`", ".first()", "?"),
     (r"\.filter\(((?:[^()]|\([^()]*\))*)\)\.next\(\)", "called `filter(..).next()` on an `Iterator`. This is more succinctly expressed by calling `.find(..)` instead", "`.filter(…).next()` ist einfach `.find(…)`", ".find($1)", ""),
     (r"\.map\(((?:[^()]|\([^()]*\))*)\)\.flatten\(\)", "called `map(..).flatten()` on `Iterator`", "`.map(…).flatten()` ist einfach `.flat_map(…)`", ".flat_map($1)", "?"),
     (r"\.find\((\|(?:[^()]|\([^()]*\))*)\)\.is_some\(\)", "called `is_some()` after searching an `Iterator` with `find`", "`.find(…).is_some()` ist einfach `.any(…)`", ".any($1)", "?"),
@@ -445,14 +466,14 @@ const REGELN_ROH: &[(&str, &str, &str, &str, &str)] = &[
     (r"\.collect::<Vec<_>>\(\)\.len\(\)", "avoid using `collect()` when not needed", "Erst sammeln, dann zählen ist unnötig: `.count()`", ".count()", ""),
     (r"\.iter\(\)\.count\(\)", "called `.iter().count()` on a collection", "`.iter().count()` ist einfach `.len()`", ".len()", "?"),
     (r"\.into_iter\(\)\.count\(\)", "called `.into_iter().count()` on a collection", "`.into_iter().count()` ist einfach `.len()`", ".len()", "?"),
-    (r"\.map\(\|(\w+)\|\s*(\w+)\.clone\(\)\)", "you are using an explicit closure for cloning elements", "Kürzer: `.cloned()`", ".cloned()", "=12"),
-    (r"\.map\(\|(\w+)\|\s*\*(\w+)\)", "you are using an explicit closure for copying elements", "Kürzer: `.copied()`", ".copied()", "=12"),
-    (r"\.map\(\|(\w+)\|\s*(\w+)\)", "unnecessary map of the identity function", "`.map(|x| x)` tut nichts und kann weg", "", "=12"),
-    (r"\.skip\(0\)", "this call to `skip` does nothing", "`.skip(0)` tut nichts und kann weg", "", ""),
+    (r"\.map\(\|(\w+)\|\s*(\w+)\.clone\(\)\)", "you are using an explicit closure for cloning elements", "Kürzer: `.cloned()`", ".cloned()", "=12?"),
+    (r"\.map\(\|(\w+)\|\s*\*(\w+)\)", "you are using an explicit closure for copying elements", "Kürzer: `.copied()`", ".copied()", "=12?"),
+    (r"\.map\(\|(\w+)\|\s*(\w+)\)", "unnecessary map of the identity function", "`.map(|x| x)` tut nichts und kann weg", "", "=12?"),
+    (r"\.skip\(0\)", "this call to `skip` does nothing", "`.skip(0)` tut nichts und kann weg", "", "?"),
     // Strings
     (r#"format!\("((?:[^"\\{}]|\\.)*)"\)"#, "useless use of `format!`", "`format!` ohne Platzhalter ist unnötig", r#""$1".to_string()"#, ""),
     (r"\.bytes\(\)\.count\(\)", "using long and hard to read `.bytes().count()`", "`.bytes().count()` ist einfach `.len()`", ".len()", ""),
-    (r"\.as_bytes\(\)\.len\(\)", "needless call to `as_bytes()`", "`.as_bytes()` ist hier unnötig", ".len()", ""),
+    (r"\.as_bytes\(\)\.len\(\)", "needless call to `as_bytes()`", "`.as_bytes()` ist hier unnötig", ".len()", "?"),
     (r"\.trim\(\)\.split_whitespace\(\)", "found call to `str::trim` before `str::split_whitespace`", "`.trim()` vor `.split_whitespace()` ist unnötig", ".split_whitespace()", ""),
     (r"\.chars\(\)\.next\(\)\s*==\s*Some\(('(?:[^'\\]|\\.)')\)", "you should use the `starts_with` method", "Kürzer: `.starts_with(…)`", ".starts_with($1)", ""),
     (r"\.chars\(\)\.last\(\)\s*==\s*Some\(('(?:[^'\\]|\\.)')\)", "you should use the `ends_with` method", "Kürzer: `.ends_with(…)`", ".ends_with($1)", ""),
@@ -463,9 +484,10 @@ const REGELN_ROH: &[(&str, &str, &str, &str, &str)] = &[
     (r#"\b(e?)println!\(""\)"#, "empty string literal in `println!`", "`println!(\"\")` geht kürzer: `println!()`", "${1}println!()", ""),
     (r#"\b(e?)print!\("((?:[^"\\]|\\.)*?)\\n""#, "using `print!()` with a format string that ends in a single newline", "Statt `\\n` am Ende: `println!` nehmen", r#"${1}println!("$2""#, ""),
     // Sonstiges
-    (r"^(\s*)([A-Za-z_][\w.]*) = ([A-Za-z_][\w.]*) ([-+*/%]) ([\w.]+);", "manual implementation of an assign operation", "Kürzer: `x += …` statt `x = x + …`", "$1$2 $4= $5;", "=23"),
+    // mit Zahl rechts sicher; mit Variable rechts nur Hinweis, eigene Typen haben oft `-` aber kein `-=`
+    (r"^(\s*)([A-Za-z_][\w.]*) = ([A-Za-z_][\w.]*) ([-+*/%]) (\d[\w.]*);", "manual implementation of an assign operation", "Kürzer: `x += …` statt `x = x + …`", "$1$2 $4= $5;", "=23"),
+    (r"^(\s*)([A-Za-z_][\w.]*) = ([A-Za-z_][\w.]*) ([-+*/%]) ([A-Za-z_][\w.]*);", "manual implementation of an assign operation", "Kürzer: `x += …` statt `x = x + …`", "$1$2 $4= $5;", "=23?"),
     (r"\b(?:std::)?mem::replace\((&mut [^,()]+),\s*(?:Default::default\(\)|Vec::new\(\)|String::new\(\))\)", "replacing a value of type `T` with `T::default()` is better expressed using `std::mem::take`", "Kürzer: `std::mem::take(…)`", "std::mem::take($1)", ""),
-    (r"\b(\w+) as (\w+) as (\w+)\b", "casting twice in a row", "Doppelt umwandeln: prüf, ob ein `as` reicht", "$1 as $3", "?"),
 ];
 
 static REGELN: LazyLock<Vec<Regel>> = LazyLock::new(|| {
@@ -475,19 +497,98 @@ static REGELN: LazyLock<Vec<Regel>> = LazyLock::new(|| {
         .collect()
 });
 
-/// Zeile ohne Kommentar am Ende; Zeilen mit offenem String (mehrzeilig) werden nicht geprüft.
-fn code_teil(line: &str) -> &str {
-    let mut in_str = false;
-    let mut prev = ' ';
-    for (i, c) in line.char_indices() {
-        match c {
-            '"' if prev != '\\' => in_str = !in_str,
-            '/' if !in_str && prev == '/' => return &line[..i - 1],
-            _ => {}
-        }
-        prev = c;
+const CODE: u8 = 0;
+const TEXT: u8 = 1;
+const KOMMENTAR: u8 = 2;
+
+/// Für jedes Byte: Code, Inhalt eines Strings/Zeichens oder Kommentar. Kennt "…", b"…", r#"…"#, 'x', '\n',
+/// Lifetimes wie 'a, // und /* */ (auch verschachtelt und über mehrere Zeilen).
+fn textarten(text: &str) -> Vec<u8> {
+    let b = text.as_bytes();
+    let mut art = vec![CODE; b.len()];
+    let wort = |i: usize| i > 0 && (b[i - 1].is_ascii_alphanumeric() || b[i - 1] == b'_');
+    let mut i = 0;
+    while i < b.len() {
+        let (von, bis, a) = match b[i] {
+            b'/' if b.get(i + 1) == Some(&b'/') => {
+                let e = b[i..].iter().position(|&c| c == b'\n').map_or(b.len(), |p| i + p);
+                (i, e, KOMMENTAR)
+            }
+            b'/' if b.get(i + 1) == Some(&b'*') => {
+                let (mut j, mut tiefe) = (i + 2, 1);
+                while j < b.len() && tiefe > 0 {
+                    if b[j..].starts_with(b"/*") {
+                        tiefe += 1;
+                        j += 2;
+                    } else if b[j..].starts_with(b"*/") {
+                        tiefe -= 1;
+                        j += 2;
+                    } else {
+                        j += 1;
+                    }
+                }
+                (i, j, KOMMENTAR)
+            }
+            b'r' | b'b' if !wort(i) && raw_string(b, i).is_some() => {
+                let (inhalt, ende) = raw_string(b, i).unwrap();
+                art[inhalt..ende].fill(TEXT);
+                i = ende + 1;
+                continue;
+            }
+            b'"' => {
+                let mut j = i + 1;
+                while j < b.len() && b[j] != b'"' {
+                    j += if b[j] == b'\\' { 2 } else { 1 };
+                }
+                (i + 1, j.min(b.len()), TEXT)
+            }
+            b'\'' => {
+                // 'x' oder '\n' ist ein Zeichen, 'a ohne zweites ' eine Lifetime
+                let len = if b.get(i + 1) == Some(&b'\\') {
+                    b[i + 2..].iter().take(10).position(|&c| c == b'\'').map(|p| p + 2)
+                } else {
+                    text[i + 1..].chars().next().map(char::len_utf8).filter(|&l| b.get(i + 1 + l) == Some(&b'\'')).map(|l| l + 1)
+                };
+                match len {
+                    Some(l) => (i + 1, i + l, TEXT),
+                    None => {
+                        i += 1;
+                        continue;
+                    }
+                }
+            }
+            _ => {
+                i += 1;
+                continue;
+            }
+        };
+        art[von..bis.min(b.len())].fill(a);
+        i = bis + 1;
     }
-    if in_str { "" } else { line }
+    art
+}
+
+/// r"…", r#"…"#, br"…" ab Position i: (Beginn des Inhalts, Position des schließenden ").
+fn raw_string(b: &[u8], i: usize) -> Option<(usize, usize)> {
+    let mut j = i + usize::from(b[i] == b'b');
+    if b.get(j) != Some(&b'r') {
+        return None;
+    }
+    j += 1;
+    let hashes = b[j..].iter().take_while(|&&c| c == b'#').count();
+    j += hashes;
+    if b.get(j) != Some(&b'"') {
+        return None;
+    }
+    let inhalt = j + 1;
+    let mut k = inhalt;
+    while k < b.len() {
+        if b[k] == b'"' && b[k + 1..].iter().take(hashes).filter(|&&c| c == b'#').count() == hashes {
+            return Some((inhalt, k));
+        }
+        k += 1;
+    }
+    Some((inhalt, b.len()))
 }
 
 /// Häufige rustc-/clippy-Meldungen auf Deutsch. None = unbekannt, dann bleibt das Original.
@@ -666,12 +767,7 @@ mod tests {
             ("let e = it.nth(0);", "let e = it.next();"),
             ("let g = v.iter().filter(|x| **x > 2).next();", "let g = v.iter().find(|x| **x > 2);"),
             ("let n = v.iter().map(|x| x * 2).collect::<Vec<_>>().len();", "let n = v.iter().map(|x| x * 2).count();"),
-            ("let k: Vec<String> = v.iter().map(|s| s.clone()).collect();", "let k: Vec<String> = v.iter().cloned().collect();"),
-            ("let k: Vec<i32> = v.iter().map(|x| *x).collect();", "let k: Vec<i32> = v.iter().copied().collect();"),
-            ("let k: Vec<i32> = v.into_iter().map(|x| x).collect();", "let k: Vec<i32> = v.into_iter().collect();"),
-            ("for x in v.iter().skip(0) {", "for x in v.iter() {"),
             ("let n = s.bytes().count();", "let n = s.len();"),
-            ("let n = s.as_bytes().len();", "let n = s.len();"),
             ("let w = s.trim().split_whitespace();", "let w = s.split_whitespace();"),
             ("if s.chars().next() == Some('a') {", "if s.starts_with('a') {"),
             ("if s.chars().last() == Some('!') {", "if s.ends_with('!') {"),
@@ -681,7 +777,7 @@ mod tests {
             ("print!(\"hallo {}\\n\", x);", "println!(\"hallo {}\", x);"),
             ("eprint!(\"kaputt\\n\");", "eprintln!(\"kaputt\");"),
             ("    zahl = zahl + 1;", "    zahl += 1;"),
-            ("    self.summe = self.summe * faktor;", "    self.summe *= faktor;"),
+            ("    self.summe = self.summe * 2;", "    self.summe *= 2;"),
             ("let alt = std::mem::replace(&mut self.liste, Vec::new());", "let alt = std::mem::take(&mut self.liste);"),
         ];
         for (rein, raus) in faelle {
@@ -702,9 +798,32 @@ mod tests {
             let erlaubt = bleibt.starts_with("let a = x.len()") && p.len() == 1;
             assert!(p.is_empty() || erlaubt, "{bleibt}: {:?}", p.iter().map(|p| &p.msg).collect::<Vec<_>>());
         }
+        // In Strings, Raw-Strings, Zeichen und Kommentaren wird nichts geprüft, auch über mehrere Zeilen
+        let text = "let a = \"x.len() == 0\";\nlet b = r#\"y == None\"#;\n/* z == None\n   w.len() == 0 */\nlet c = '\"'; let d = q == None;\nfn f<'a>(s: &'a str) -> bool { s.len() == 0 }";
+        let p = stil("a.rs", text);
+        assert_eq!(p.iter().map(|p| (p.line, p.fixes[0].edits[0].text.as_str())).collect::<Vec<_>>(), [(4, "q.is_none()"), (5, "s.is_empty()")]);
+        // Funde aus 36.000 fremden Dateien: hier darf --fix nichts ändern
+        for bleibt in [
+            "fn is_empty(&self) -> bool { self.len() == 0 }",       // wäre Endlos-Rekursion
+            "fn is_err(&self) -> bool { !self.is_ok() }",           // dito
+            "if status == false.into() {",                          // kein bool-Literal
+            "if result == false as Boolean {",
+            ".filter(|n| if let &Thread(_) = n { true } else { false });",
+            "let v = a.map(|boxed| *boxed);",                       // Box auspacken, nicht kopieren
+            "event.ready = event.ready - ready;",                   // eigener Typ ohne -=
+            "let n = self.as_bytes().len();",                       // eigenes len() wäre etwas anderes
+            "if arg.get_id() == \"\" {",                           // Typ der Rückgabe unbekannt
+        ] {
+            assert_eq!(korrigiert(bleibt), bleibt, "darf nicht geändert werden");
+        }
+        assert!(stil("a.rs", "fn f(b: &Box<'a, T>, d: &Box<dyn A + Send>) {}").is_empty());
+        assert!(stil("a.rs", "let c = x as u8 as char;").is_empty());
+        assert_eq!(korrigiert("    i = i + 1;"), "    i += 1;");
         // Unsichere Regeln melden sich, ändern aber nichts
-        let p = stil("a.rs", "let n = v.iter().count();");
-        assert_eq!((p.len(), p[0].fixes[0].sure), (1, false));
+        for nur_hinweis in ["let n = v.iter().count();", "let k = v.iter().map(|s| s.clone());", "let k = v.iter().map(|x| *x);", "x = x * faktor;", "let n = s.as_bytes().len();", "for x in v.iter().skip(0) {", "let k = v.into_iter().map(|x| x);"] {
+            let p = stil("a.rs", nur_hinweis);
+            assert_eq!((p.len(), p[0].fixes[0].sure), (1, false), "{nur_hinweis}");
+        }
         // Jede Meldung hat eine deutsche Übersetzung
         for r in REGELN_ROH {
             assert!(deutsch(r.1).is_some(), "keine Übersetzung: {}", r.1);

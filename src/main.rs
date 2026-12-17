@@ -2104,7 +2104,7 @@ impl App {
         self.find_cur = self.find_cur.min(n.saturating_sub(1));
         let (label, label_col) = match n {
             _ if self.find_err => ("Ungültig".to_owned(), t.red),
-            0 if query.is_empty() => ("".to_owned(), t.fg),
+            0 if query.is_empty() => (String::new(), t.fg),
             0 => ("Keine Ergebnisse".to_owned(), t.red),
             _ => (format!("{} von {n}", self.find_cur + 1), t.fg),
         };
