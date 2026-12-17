@@ -375,29 +375,17 @@ fn parse_check(stdout: &str) -> (Vec<Problem>, Vec<String>) {
             msg: m["message"].as_str().unwrap_or("").to_owned(),
             help: label.into_iter().chain(hints(m)).collect(),
             is_error: level == "error",
-            fixes: fixes(m).into_iter().chain(zahl_statt_text(span)).collect(),
+            fixes: {
+                #[allow(unused_mut)]
+                let mut f = fixes(m);
+                #[cfg(neu)]
+                f.extend(crate::neu::fixes(span));
+                f
+            },
             code: m["code"]["code"].as_str().filter(|c| c.starts_with('E')).map(str::to_owned),
         });
     }
     (problems, text)
-}
-
-/// `let x: i32 = "5";`: rustc schlägt nichts vor, aber Text aus lauter Ziffern, wo eine Zahl erwartet wird, ist eindeutig `5`.
-fn zahl_statt_text(span: &serde_json::Value) -> Option<Fix> {
-    let label = span["label"].as_str()?;
-    let typ = label.strip_prefix("expected `")?.strip_suffix("`, found `&str`")?;
-    let zahl = matches!(typ, "i8" | "i16" | "i32" | "i64" | "i128" | "isize" | "u8" | "u16" | "u32" | "u64" | "u128" | "usize" | "f32" | "f64");
-    let zeile = &span["text"][0];
-    let (von, bis) = (zeile["highlight_start"].as_u64()? as usize - 1, zeile["highlight_end"].as_u64()? as usize - 1);
-    let markiert: String = zeile["text"].as_str()?.chars().skip(von).take(bis - von).collect();
-    let innen = markiert.strip_prefix('"')?.strip_suffix('"')?.trim();
-    let ok = zahl && innen.parse::<f64>().is_ok() && (typ.starts_with('f') || innen.parse::<i128>().is_ok());
-    let line = span["line_start"].as_u64()? as usize - 1;
-    ok.then(|| Fix {
-        label: format!("`{markiert}` → `{innen}`"),
-        sure: true,
-        edits: vec![Edit { path: span["file_name"].as_str().unwrap_or("").replace('\\', "/"), line, col: von, end_line: line, end_col: bis, text: innen.to_owned() }],
-    })
 }
 
 /// help-/note-Kinder einer Meldung, mit Ersatztext wenn rustc einen vorschlägt.
@@ -449,17 +437,6 @@ pub fn has_clippy() -> bool {
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn zahl_in_anfuehrungszeichen() {
-        let span = |label: &str, zeile: &str| serde_json::json!({"label": label, "file_name": "src/main.rs", "line_start": 3,
-            "text": [{"text": zeile, "highlight_start": 21, "highlight_end": 24}]});
-        let fix = zahl_statt_text(&span("expected `i32`, found `&str`", "    let zahl: i32 = \"5\";")).unwrap();
-        assert_eq!((fix.edits[0].line, fix.edits[0].col, fix.edits[0].end_col, fix.edits[0].text.as_str()), (2, 20, 23, "5"));
-        assert!(zahl_statt_text(&span("expected `i32`, found `&str`", "    let zahl: i32 = \"x\";")).is_none());
-        assert!(zahl_statt_text(&span("expected `String`, found `&str`", "    let zahl: i32 = \"5\";")).is_none());
-        assert!(zahl_statt_text(&span("expected `u8`, found `&str`", "    let zahl: i32 = \"1.5\";")).is_none());
-    }
-
     #[test]
     fn doppelte_meldungen_einmal() {
         let p = |line: usize, msg: &str| Problem { path: "src/main.rs".into(), line, end: line, cols: 4..9, msg: msg.into(), help: Vec::new(), is_error: true, fixes: Vec::new(), code: None };

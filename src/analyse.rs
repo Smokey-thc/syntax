@@ -741,6 +741,8 @@ pub fn stil_mit(path: &str, text: &str, lints: &Lints) -> Vec<crate::backend::Pr
         }
     }
     mehrzeilig(path, &zeilen, lints, &mut out);
+    #[cfg(neu)]
+    crate::neu::stil(path, &zeilen, lints, &mut out);
     // eine Meldung pro Stelle: liegt eine ganz in einer früheren (genaueren) Meldung derselben Zeile, fällt sie weg
     let mut belegt: HashMap<usize, Vec<std::ops::Range<usize>>> = HashMap::new();
     out.retain(|p| {
@@ -776,7 +778,7 @@ fn besonders(name: &str, c: &regex::Captures, text: &str) -> bool {
 }
 
 /// Eine Stil-Meldung, mit Ersatz (Text, sicher?) oder nur als Hinweis. Spalten in Zeichen.
-fn meldung(path: &str, von: (usize, usize), bis: (usize, usize), msg: &str, help: String, fix: Option<(String, bool)>) -> crate::backend::Problem {
+pub(crate) fn meldung(path: &str, von: (usize, usize), bis: (usize, usize), msg: &str, help: String, fix: Option<(String, bool)>) -> crate::backend::Problem {
     use crate::backend::{Edit, Fix, Problem};
     let edit = |text| Edit { path: path.to_owned(), line: von.0, col: von.1, end_line: bis.0, end_col: bis.1, text };
     Problem {
@@ -1089,7 +1091,7 @@ impl Lints {
 
     /// Wie bei Clippy gibt es Paare, die sich widersprechen (`0u8` ↔ `0_u8`). Sind beide über die Gruppe an,
     /// schweigen beide, sonst tauscht `--fix` bei jedem Lauf hin und her. Wer eine davon einzeln anschaltet, bekommt die.
-    fn aktiv(&self, name: &str, gruppe: char) -> bool {
+    pub(crate) fn aktiv(&self, name: &str, gruppe: char) -> bool {
         const GEGENTEILE: [(&str, &str); 2] = [("separated_literal_suffix", "unseparated_literal_suffix"), ("pub_with_shorthand", "pub_without_shorthand")];
         let partner = GEGENTEILE.iter().find_map(|&(a, b)| if a == name { Some(b) } else if b == name { Some(a) } else { None });
         self.grundsaetzlich(name, gruppe) && partner.is_none_or(|p| !self.grundsaetzlich(p, gruppe) || self.an.contains(name) && !self.an.contains(p))
@@ -1368,11 +1370,14 @@ pub fn deutsch(msg: &str) -> Option<String> {
     });
     let msg = msg.trim();
     // eigene Stil-Regeln zuerst: deren Text ist genauer als die allgemeinen Muster
-    REGELN_ROH
+    let de = REGELN_ROH
         .iter()
         .find(|r| r.2 == msg)
         .map(|r| r.3.to_owned())
-        .or_else(|| MUSTER.iter().find(|(re, _)| re.is_match(msg)).map(|(re, de)| re.replace(msg, *de).into_owned()))
+        .or_else(|| MUSTER.iter().find(|(re, _)| re.is_match(msg)).map(|(re, de)| re.replace(msg, *de).into_owned()));
+    #[cfg(neu)]
+    let de = de.or_else(|| crate::neu::deutsch(msg));
+    de
 }
 
 #[cfg(test)]

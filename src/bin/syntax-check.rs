@@ -15,6 +15,9 @@
 mod analyse;
 #[path = "../backend.rs"]
 mod backend;
+#[cfg(neu)]
+#[path = "../neu.rs"]
+mod neu;
 
 use backend::{Msg, Problem};
 use std::path::{Path, PathBuf};

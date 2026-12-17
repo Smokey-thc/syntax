@@ -13,6 +13,8 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 
 mod analyse;
 mod backend;
+#[cfg(neu)]
+mod neu;
 use backend::{Msg, Problem};
 
 const APP_NAME: &str = "Syntax";
