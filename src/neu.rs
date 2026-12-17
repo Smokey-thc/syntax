@@ -6,6 +6,22 @@ use crate::backend::{Edit, Fix, Problem};
 use regex::Regex;
 use std::sync::LazyLock;
 
+/// Zusätzliche Tipps zu einer rustc-Meldung, wenn rustc selbst keinen hat.
+pub fn hilfe(msg: &str) -> Vec<String> {
+    // häufige Methoden, die man aus Versehen wie eine Funktion aufruft oder falsch schreibt
+    const METHODEN: [&str; 24] = [
+        "unwrap", "unwrap_or", "unwrap_or_else", "unwrap_or_default", "expect", "map", "map_or", "and_then", "ok_or", "is_some", "is_none", "is_ok",
+        "is_err", "to_string", "to_owned", "clone", "len", "is_empty", "push", "contains", "iter", "collect", "trim", "parse",
+    ];
+    let Some(name) = msg.strip_prefix("cannot find function `").and_then(|r| r.strip_suffix("` in this scope")) else { return Vec::new() };
+    let klein = name.to_lowercase();
+    match METHODEN.iter().find(|m| **m == klein) {
+        Some(m) if *m == name => vec![format!("`{m}` ist eine Methode, keine freie Funktion: `wert.{m}(…)`")],
+        Some(m) => vec![format!("meintest du `.{m}()`? Methoden ruft man auf einem Wert auf: `wert.{m}(…)`")],
+        None => Vec::new(),
+    }
+}
+
 /// Zusätzliche Korrekturen zu einer rustc-Meldung (Span der Meldung).
 pub fn fixes(span: &serde_json::Value) -> Vec<Fix> {
     zahl_statt_text(span).into_iter().collect()
@@ -201,7 +217,10 @@ fn kandidaten(typ: &str) -> Vec<String> {
 /// Deutsche Texte für die Meldungen oben.
 pub fn deutsch(msg: &str) -> Option<String> {
     static MUSTER: LazyLock<Vec<(Regex, &str)>> = LazyLock::new(|| {
-        [(r"^the loop variable `(.+)` is only used to index `(.+)`$", "Die Schleife zählt `$1` nur, um `$2` durchzugehen: direkt über die Elemente laufen")]
+        [
+            (r"^the loop variable `(.+)` is only used to index `(.+)`$", "Die Schleife zählt `$1` nur, um `$2` durchzugehen: direkt über die Elemente laufen"),
+            (r"^consider using an iterator: `(.+)`$", "besser direkt über die Elemente: `$1`"),
+        ]
             .into_iter()
             .map(|(re, de)| (Regex::new(re).unwrap(), de))
             .collect()
@@ -266,6 +285,13 @@ mod tests {
         assert!(!hat(paare, "fn devices() -> Vec<(String, u8)> {\n    Vec::new()\n}\n", "map's keys"));
         assert!(hat(paare, "fn devices() -> HashMap<String, u8> {\n    HashMap::new()\n}\n", "map's keys"));
         assert!(!hat("fn f(m: &serde_json::Map<String, Value>) {\n    for (_, x) in m {\n        g(x);\n    }\n}\n", "", "map's values"));
+    }
+
+    #[test]
+    fn tipp_bei_methode_als_funktion() {
+        assert_eq!(hilfe("cannot find function `unWrap_or` in this scope"), ["meintest du `.unwrap_or()`? Methoden ruft man auf einem Wert auf: `wert.unwrap_or(…)`"]);
+        assert_eq!(hilfe("cannot find function `unwrap_or` in this scope"), ["`unwrap_or` ist eine Methode, keine freie Funktion: `wert.unwrap_or(…)`"]);
+        assert!(hilfe("cannot find function `berechne` in this scope").is_empty());
     }
 
     #[test]

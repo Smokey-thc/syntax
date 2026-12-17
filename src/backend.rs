@@ -380,7 +380,13 @@ fn parse_check(stdout: &str) -> (Vec<Problem>, Vec<String>) {
             end: num("line_end").max(num("line_start")),
             cols: a..b.max(a + 1),
             msg: m["message"].as_str().unwrap_or("").to_owned(),
-            help: label.into_iter().chain(hints(m)).collect(),
+            help: {
+                #[allow(unused_mut)]
+                let mut h: Vec<String> = label.into_iter().chain(hints(m)).collect();
+                #[cfg(neu)]
+                h.extend(crate::neu::hilfe(m["message"].as_str().unwrap_or("")));
+                h
+            },
             is_error: level == "error",
             fixes: {
                 #[allow(unused_mut)]
