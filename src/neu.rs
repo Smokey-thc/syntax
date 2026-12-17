@@ -67,23 +67,91 @@ fn range_loop(path: &str, zeilen: &[(&str, String, bool)], out: &mut Vec<Problem
     }
 }
 
-/// Stil-Meldungen mit Blick aufs ganze Projekt prüfen: Typen stehen oft in einer anderen Datei.
-/// `texte`: (Pfad, Inhalt) aller .rs-Dateien.
-pub fn projekt(out: &mut Vec<Problem>, texte: &[(String, String)]) {
-    // Sammlungen ohne `.to_vec()`: `x.iter().cloned().collect::<Vec<_>>()` muss dort so bleiben
-    static NICHT_SLICE: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(\w+)\s*(?::\s*(?:&\s*(?:mut\s+)?)?(?:[\w:]+::)?|=\s*(?:[\w:]+::)?)(?:VecDeque|HashSet|BTreeSet|HashMap|BTreeMap|LinkedList|BinaryHeap|IndexMap|IndexSet)\b").unwrap()
-    });
-    let namen: std::collections::HashSet<&str> = texte.iter().flat_map(|(_, t)| NICHT_SLICE.captures_iter(t).map(|c| c.get(1).unwrap().as_str())).collect();
-    out.retain(|p| {
-        if p.msg != "called `iter().cloned().collect()` on a slice to create a `Vec`" {
-            return true;
+/// Was über die Typen im Projekt sichtbar ist: Name → geschriebene Typen (Felder, Parameter, `let x: T`,
+/// `fn name() -> T`, `let x = T::…`, `vec![…]`, `format!(…)`). Grob, aber reicht, um Fehlalarme auszusortieren.
+struct Typen(std::collections::HashMap<String, Vec<String>>);
+
+impl Typen {
+    fn neu(texte: &[(String, String)]) -> Typen {
+        static DEKL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b(\w+)\s*:\s*([^,;=(){}]+)").unwrap());
+        static FN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\bfn\s+(\w+)\s*(?:<[^>]*>)?\([^)]*\)\s*->\s*([^{;]+)").unwrap());
+        static LET: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"\blet\s+(?:mut\s+)?(\w+)\s*=\s*(vec!|format!|"|[A-Z]\w*(?:::|\s*\{)|[^;]*\.to_(?:string|owned)\(\)\s*;)"#).unwrap());
+        let mut m: std::collections::HashMap<String, Vec<String>> = std::collections::HashMap::new();
+        for (_, t) in texte {
+            for c in DEKL.captures_iter(t).chain(FN.captures_iter(t)) {
+                m.entry(c[1].to_owned()).or_default().push(c[2].trim().to_owned());
+            }
+            for c in LET.captures_iter(t) {
+                let typ = match &c[2] {
+                    "vec!" => "Vec",
+                    "\"" => "&str",
+                    x if x.starts_with("format!") || x.contains(".to_") => "String",
+                    x => x.trim_end_matches([':', '{', ' ']),
+                };
+                m.entry(c[1].to_owned()).or_default().push(typ.to_owned());
+            }
         }
+        Typen(m)
+    }
+
+    /// Some(true): ein sichtbarer Typ passt, Some(false): Typen sichtbar, keiner passt, None: nichts bekannt
+    fn ist(&self, name: &str, passt: &[&str]) -> Option<bool> {
+        let typen = self.0.get(name)?;
+        Some(typen.iter().any(|t| passt.iter().any(|p| t.contains(p))))
+    }
+}
+
+/// Letzter Name vor `bis` in der Zeile: `self.rl.history.iter()` → `history`, `devices().into_iter()` → `devices`
+fn name_davor(zeile: &str, bis: usize) -> &str {
+    let davor = &zeile[..bis];
+    let davor = davor.trim_end_matches("()");
+    davor.rsplit(|z: char| !z.is_alphanumeric() && z != '_').next().unwrap_or("")
+}
+
+/// Stil-Meldungen mit Blick aufs ganze Projekt prüfen: Typen stehen oft in einer anderen Datei.
+/// Lieber eine Meldung zu wenig als eine falsche. `texte`: (Pfad, Inhalt) aller .rs-Dateien.
+pub fn projekt(out: &mut Vec<Problem>, texte: &[(String, String)]) {
+    let typen = Typen::neu(texte);
+    const NICHT_SLICE: [&str; 9] = ["VecDeque", "HashSet", "BTreeSet", "HashMap", "BTreeMap", "LinkedList", "BinaryHeap", "IndexMap", "IndexSet"];
+    out.retain(|p| {
         let Some(zeile) = texte.iter().find(|(pfad, _)| *pfad == p.path).and_then(|(_, t)| t.lines().nth(p.line)) else { return true };
-        let davor: String = zeile.chars().take(p.cols.start).collect();
-        let name = davor.rsplit(|z: char| !z.is_alphanumeric() && z != '_').next().unwrap_or("");
-        !namen.contains(name)
+        let byte = |zeichen: usize| zeile.char_indices().nth(zeichen).map_or(zeile.len(), |(b, _)| b);
+        let (von, bis) = (byte(p.cols.start), byte(p.cols.end));
+        let treffer = &zeile[von..bis.max(von)];
+        match p.msg.as_str() {
+            // VecDeque & Co. haben kein `.to_vec()`
+            "called `iter().cloned().collect()` on a slice to create a `Vec`" => typen.ist(name_davor(zeile, von), &NICHT_SLICE) != Some(true),
+            // `.keys()`/`.into_keys()` gibt es nur bei Maps, nicht bei `Vec<(K, V)>`
+            m if m.starts_with("iterating on a map's") => typen.ist(name_davor(zeile, von), &["HashMap", "BTreeMap", "IndexMap"]) == Some(true),
+            m if m.starts_with("you seem to want to iterate on a map's") => {
+                let name = treffer.split(" in ").nth(1).unwrap_or("").trim_start_matches('&').trim_end_matches(" {").trim_end_matches(".iter()");
+                typen.ist(name.rsplit('.').next().unwrap_or(name), &["HashMap", "BTreeMap", "IndexMap"]) == Some(true)
+            }
+            // `|x| x == y`: ob `contains(&y)` passt, hängt am Typ (`Vec<String>` gegen `&str` kompiliert nicht)
+            "using `contains()` instead of `iter().any()` is more efficient" => treffer.contains("|&") || treffer.contains("| *") || treffer.contains("== &"),
+            // Clippy meldet das nur bei Strings, `format!("{x}")` mit einer Zahl ist in Ordnung
+            m if m.starts_with("useless use of `format!`: `format!(\"{") => {
+                let name = treffer.trim_start_matches("format!(\"").trim_start_matches(['{', '}', '"', ',', ' ']).trim_end_matches([')', '"', '}']);
+                typen.ist(name, &["String", "str"]) == Some(true)
+            }
+            // nur direkt als Argument, nicht in einem `if … { format!(…) }` darin
+            "`format!` in a `format!`-like macro args" => zeile[..bis].trim_end().strip_suffix("format!(").is_some_and(|d| d.trim_end().ends_with(',')),
+            // `assert!(x)` braucht ein echtes bool, `json["x"]` ist keins
+            "used `assert_eq!` with a literal bool" => {
+                let ausdruck = treffer.trim_end_matches(';').trim_end_matches(')').trim_end_matches("true").trim_end_matches("false");
+                !ausdruck.trim_end().trim_end_matches(',').trim_end().ends_with(']')
+            }
+            m if m.starts_with("approximate value of") => genug_stellen(treffer, m),
+            _ => true,
+        }
     });
+}
+
+/// Wie Clippy: so viele gültige Stellen (ohne führende Nullen) muss die Zahl haben, sonst ist sie kein Versuch der Konstante
+fn genug_stellen(zahl: &str, msg: &str) -> bool {
+    let stellen = zahl.chars().filter(char::is_ascii_digit).skip_while(|&z| z == '0').count();
+    let mindestens = if msg.contains("::PI`") || msg.contains("::TAU`") { 3 } else if msg.contains("::E`") || msg.contains("FRAC_1_PI`") { 4 } else { 5 };
+    stellen >= mindestens
 }
 
 /// Deutsche Texte für die Meldungen oben.
@@ -121,6 +189,39 @@ mod tests {
         projekt(&mut out, &[("src/main.rs".into(), haupt.into()), ("src/http.rs".into(), typen.into())]);
         let nachher: Vec<usize> = out.iter().filter(|p| p.msg.contains("iter().cloned()")).map(|p| p.line).collect();
         assert_eq!((vorher, nachher), (2, vec![2]));
+    }
+
+    /// Stil-Meldungen für `haupt` (src/main.rs) nach dem Projekt-Filter; `typen` liegt als zweite Datei daneben
+    fn nach_filter(haupt: &str, typen: &str) -> Vec<String> {
+        let mut out = crate::analyse::stil("src/main.rs", haupt);
+        projekt(&mut out, &[("src/main.rs".into(), haupt.into()), ("src/typen.rs".into(), typen.into())]);
+        out.into_iter().map(|p| format!("{}: {}", p.line + 1, p.msg)).collect()
+    }
+
+    #[test]
+    fn keine_fehlalarme_ohne_passenden_typ() {
+        let hat = |haupt: &str, typen: &str, msg: &str| nach_filter(haupt, typen).iter().any(|m| m.contains(msg));
+        // contains(): `Vec<String>` gegen `&str` geht nicht, `*x == y` schon
+        assert!(!hat("fn f(id: &str) {\n    let a = installed.iter().any(|i| i == id);\n}\n", "", "contains()"));
+        assert!(hat("fn f(t: u64) {\n    let a = roles.iter().any(|r| *r == t);\n}\n", "", "contains()"));
+        // format!("{x}"): nur bei Strings
+        assert!(!hat("fn f(x: f32) {\n    let a = format!(\"{x}\");\n}\n", "", "useless use of `format!`"));
+        assert!(hat("fn f(x: String) {\n    let a = format!(\"{x}\");\n}\n", "", "useless use of `format!`"));
+        // format! im if innerhalb von format!: Clippy schweigt
+        assert!(!hat("fn f() {\n    let a = format!(\"x{}\", if b { format!(\"{c}\") } else { String::new() });\n}\n", "", "format!`-like"));
+        assert!(hat("fn f() {\n    println!(\"{}\", format!(\"{c}\"));\n}\n", "", "format!`-like"));
+        // 0.7071 hat nur 4 Stellen, Clippy will für FRAC_1_SQRT_2 mindestens 5
+        assert!(!hat("fn f() {\n    let q = 0.7071;\n}\n", "", "FRAC_1_SQRT_2"));
+        assert!(hat("fn f() {\n    let q = 0.70710678;\n}\n", "", "FRAC_1_SQRT_2"));
+        // assert_eq!(json["x"], true): ein JSON-Wert ist kein bool
+        assert!(!hat("fn f() {\n    assert_eq!(v[\"isError\"], true);\n}\n", "", "literal bool"));
+        assert!(hat("fn f() {\n    assert_eq!(v.is_empty(), true);\n}\n", "", "literal bool"));
+        assert!(hat("fn f() {\n    assert_eq!(not_in(&[], &tag).unwrap(), true);\n}\n", "", "literal bool"));
+        // into_keys() gibt es nur bei Maps: `devices()` liefert hier einen Vec von Paaren
+        let paare = "fn f() -> Vec<String> {\n    devices().into_iter().map(|(n, _)| n).collect()\n}\n";
+        assert!(!hat(paare, "fn devices() -> Vec<(String, u8)> {\n    Vec::new()\n}\n", "map's keys"));
+        assert!(hat(paare, "fn devices() -> HashMap<String, u8> {\n    HashMap::new()\n}\n", "map's keys"));
+        assert!(!hat("fn f(m: &serde_json::Map<String, Value>) {\n    for (_, x) in m {\n        g(x);\n    }\n}\n", "", "map's values"));
     }
 
     #[test]
