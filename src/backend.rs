@@ -28,6 +28,7 @@ pub struct Problem {
     pub help: Vec<String>, // was rustc zum Ändern vorschlägt
     pub is_error: bool,
     pub fixes: Vec<Fix>, // Korrekturen, die Syntax selbst einsetzen kann
+    pub code: Option<String>, // Fehlercode von rustc, z. B. "E0382"
 }
 
 /// Eine Korrektur von rustc/clippy: ein oder mehrere Textersetzungen.
@@ -368,6 +369,7 @@ fn parse_check(stdout: &str) -> (Vec<Problem>, Vec<String>) {
             help: label.into_iter().chain(hints(m)).collect(),
             is_error: level == "error",
             fixes: fixes(m),
+            code: m["code"]["code"].as_str().filter(|c| c.starts_with('E')).map(str::to_owned),
         });
     }
     (problems, text)

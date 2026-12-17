@@ -879,7 +879,16 @@ impl App {
                         self.start_check();
                     }
                 }
-                Msg::Check(problems, out) => {
+                Msg::Check(mut problems, out) => {
+                    self.ensure_wissen();
+                    if let (Some(Ok(w)), false) = (&self.wissen, english()) {
+                        // deutsche Erklärung aus dem Rust-Wissen-Vault als letzter Hinweis
+                        for p in &mut problems {
+                            if let Some((_, erkl)) = p.code.as_deref().and_then(|c| w.fehlercode(c)) {
+                                p.help.push(format!("{}: {erkl}", p.code.as_deref().unwrap_or_default()));
+                            }
+                        }
+                    }
                     self.problems = problems;
                     self.output = out;
                     self.checking = false;

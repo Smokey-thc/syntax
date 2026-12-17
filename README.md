@@ -34,6 +34,7 @@ Der eingebaute Analysierer erklärt dir außerdem, was eine Zeile oder ein ganze
 - Graue Erklär-Hinweise hinter der aktuellen Zeile. Die landen nie in deiner Datei.
 - Block-Zusammenfassung in einem Satz: „Dieser Block liest Dateien, gibt etwas aus …“
 - Autovervollständigung aus der Datenbank: `.pu` → `.push()` mit Erklärung
+- Compilerfehler mit Code (z. B. `E0382`) bekommen eine deutsche Erklärung dazu, im Editor und in `syntax-check`
 
 **Editor**
 - Neue Dateien werden automatisch `.rs`, direkt im Dateibaum benannt
@@ -111,7 +112,7 @@ cargo build --release
 
 Danach liegen `syntax.exe` (der Editor) und `syntax-check.exe` in `target/release`.
 
-Der Analysierer liest seine Datenbank (`methoden.json` und `syntax.json`) aus `Dokumente\Rust Wissen Vault\_daten`. Den Ordner kannst du unter **Einstellungen › Analyse** ändern. Ohne Datenbank funktioniert alles außer den Erklärungen und der Autovervollständigung.
+Der Analysierer liest seine Datenbank (`methoden.json`, `syntax.json` und `index.json` mit den Fehlercode-Notizen daneben) aus `Dokumente\Rust Wissen Vault\_daten`. Den Ordner kannst du unter **Einstellungen › Analyse** ändern. Ohne Datenbank funktioniert alles außer den Erklärungen und der Autovervollständigung.
 
 ## Aufbau
 
@@ -128,6 +129,7 @@ Der Analysierer liest seine Datenbank (`methoden.json` und `syntax.json`) aus `D
 **Fertig**
 - [x] Editor mit Fehleranzeige in der Zeile und deutschen Meldungen
 - [x] Analysierer mit Wissens-Datenbank, Erklär-Hinweise, Block-Zusammenfassung
+- [x] Deutsche Erklärungen zu über 500 Fehlercodes aus dem Rust-Wissen-Vault
 - [x] `syntax-check` für KI-Assistenten, mit `--fix` und `--erklaer datei:zeile`
 - [x] Schlüsselwort-Erklärungen komplett auf Deutsch (`for`, `let`, `fn` …)
 - [x] Eigene Stil-Prüfung mit 480 Regeln zu 272 Lints, auch über mehrere Zeilen, mit den Gruppen Standard/Streng/Nursery/Einschränkungen wie bei Clippy, inklusive `rust-version`. Clippy ist nicht mehr nötig

@@ -28,6 +28,7 @@ pub struct Wissen {
     nach_pfad: HashMap<String, Methode>,      // "Vec::push", "fs::write"
     nach_name: HashMap<String, Vec<Methode>>, // "push" -> alle push-Methoden
     syntax: HashMap<String, String>,          // "for" / "?" -> Wirkung
+    fehler: HashMap<String, (String, String)>, // "E0382" -> (Kurzfassung, Erklärung) aus den Vault-Notizen
     pub methoden: usize,
 }
 
@@ -130,6 +131,22 @@ const SCHLUESSELWOERTER: &[(&str, &str)] = &[
     ("?", "gibt einen Fehler sofort an den Aufrufer weiter, sonst geht es mit dem Wert weiter"),
 ];
 
+/// Fehlercode-Notizen aus `index.json` und dem Vault daneben. Fehlt etwas, gibt es eben keine Erklärung.
+fn fehlercodes(dir: &Path) -> HashMap<String, (String, String)> {
+    let Some(index) = std::fs::read_to_string(dir.join("index.json")).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()) else {
+        return HashMap::new();
+    };
+    let vault = dir.parent().unwrap_or(dir);
+    let mut out = HashMap::new();
+    for (pfad, n) in index["notizen"].as_object().into_iter().flatten() {
+        let (Some("fehlercode"), Some(code), Some(kurz)) = (n["art"].as_str(), n["pfad"].as_str(), n["kurz"].as_str()) else { continue };
+        let text = std::fs::read_to_string(vault.join(pfad)).unwrap_or_default();
+        let erklaerung = text.split_once("## Erklärung").map_or("", |(_, r)| r.split("\n## ").next().unwrap_or("")).trim();
+        out.insert(code.to_owned(), (kurz.trim().to_owned(), if erklaerung.is_empty() { kurz.trim() } else { erklaerung }.to_owned()));
+    }
+    out
+}
+
 static PFAD_AUFRUF: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\b([A-Za-z_]\w*(?:::[A-Za-z_]\w*)+)\s*(?:::<[^>]*>)?\s*\(").unwrap());
 static METHODE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\.([a-z_]\w*)\s*(?:::<[^>]*>)?\s*\(").unwrap());
@@ -172,7 +189,13 @@ impl Wissen {
             let (Some(z), Some(wirkung)) = (s["zeichen"].as_str(), s["wirkung"].as_str()) else { continue };
             w.syntax.entry(z.to_owned()).or_insert_with(|| wirkung.to_owned());
         }
+        w.fehler = fehlercodes(dir);
         Ok(w)
+    }
+
+    /// Deutsche Erklärung zu einem rustc-Fehlercode: (ein Satz, ein Absatz).
+    pub fn fehlercode(&self, code: &str) -> Option<(&str, &str)> {
+        self.fehler.get(code).map(|(k, e)| (k.as_str(), e.as_str()))
     }
 
     fn methode(&self, name: &str) -> Option<&Methode> {
@@ -578,6 +601,7 @@ fn meldung(path: &str, von: (usize, usize), bis: (usize, usize), msg: &str, help
         help: if help.is_empty() { Vec::new() } else { vec![help.clone()] },
         is_error: false,
         fixes: fix.map(|(t, sure)| Fix { label: help, sure, edits: vec![edit(t)] }).into_iter().collect(),
+        code: None,
     }
 }
 
@@ -1182,7 +1206,27 @@ mod tests {
         )
         .unwrap();
         std::fs::write(dir.join("syntax.json"), r#"[{"zeichen":"for","wirkung":"wiederholt für jedes Element"},{"zeichen":"?","wirkung":"gibt Fehler sofort weiter"}]"#).unwrap();
+        // Vault-Ordner liegt eine Ebene über _daten: hier ist das der Elternordner des Testordners
+        std::fs::write(
+            dir.join("index.json"),
+            r#"{"notizen":{"t/E0382.md":{"art":"fehlercode","pfad":"E0382","kurz":"Wert nach dem Verschieben benutzt."},
+                           "t/E0499.md":{"art":"fehlercode","pfad":"E0499","kurz":"Zweimal veränderbar geliehen."},
+                           "t/Vec.md":{"art":"typ","pfad":"Vec","kurz":"Liste"}}}"#,
+        )
+        .unwrap();
+        std::fs::create_dir_all(dir.parent().unwrap().join("t")).unwrap();
+        std::fs::write(dir.parent().unwrap().join("t/E0382.md"), "# E0382\n\n## Erklärung\n\nDer Wert wurde verschoben.\n\n## Wichtige Punkte\n\n- x\n").unwrap();
         Wissen::laden(&dir).unwrap()
+    }
+
+    #[test]
+    fn fehlercodes_aus_dem_vault() {
+        let w = test_wissen();
+        assert_eq!(w.fehlercode("E0382"), Some(("Wert nach dem Verschieben benutzt.", "Der Wert wurde verschoben.")));
+        // Notiz-Datei fehlt: dann die Kurzfassung als Erklärung
+        assert_eq!(w.fehlercode("E0499"), Some(("Zweimal veränderbar geliehen.", "Zweimal veränderbar geliehen.")));
+        assert_eq!(w.fehlercode("Vec"), None, "nur Fehlercode-Notizen");
+        assert_eq!(w.fehlercode("E9999"), None);
     }
 
     #[test]

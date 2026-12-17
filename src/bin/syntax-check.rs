@@ -109,7 +109,10 @@ fn main() {
         });
         Some(zeilen.as_ref()?.iter().skip(a).take(b - a + 1).cloned().collect())
     };
-    let text = kompakt(&problems, english, lies);
+    // Fehlercodes kurz auf Deutsch erklären, wenn der Rust-Wissen-Vault da ist
+    let wissen = (!english).then(|| analyse::Wissen::laden(&analyse::Wissen::standard_ordner()).ok()).flatten();
+    let erklaere = |code: &str| wissen.as_ref()?.fehlercode(code).map(|(kurz, _)| kurz.to_owned());
+    let text = kompakt(&problems, english, lies, erklaere);
     if problems.is_empty() && out.iter().any(|l| l.contains("error")) {
         // Kaputte Cargo.toml o. Ä.: dann zählt die rohe Meldung, gekürzt
         for l in out.iter().filter(|l| !l.trim().is_empty()).take(8) {
@@ -190,7 +193,7 @@ fn fix_sure(root: &Path, problems: &[Problem], gesperrt: &std::collections::Hash
 /// Mehr Codezeilen pro Problem zeigen wir nicht: lange Fehlerstellen werden in der Mitte gekürzt.
 const MAX_CODE: usize = 8;
 
-fn kompakt(problems: &[Problem], english: bool, code: impl Fn(&str, usize, usize) -> Option<Vec<String>>) -> String {
+fn kompakt(problems: &[Problem], english: bool, code: impl Fn(&str, usize, usize) -> Option<Vec<String>>, erklaere: impl Fn(&str) -> Option<String>) -> String {
     let tr = |s: &str| if english { s.to_owned() } else { analyse::deutsch(s).unwrap_or_else(|| s.to_owned()) };
     let mut lines: Vec<String> = Vec::new();
     let mut schon = std::collections::HashSet::new(); // gleiche Meldung nur einmal, ohne die Liste jedes Mal zu durchsuchen
@@ -210,6 +213,9 @@ fn kompakt(problems: &[Problem], english: bool, code: impl Fn(&str, usize, usize
         }
         if schon.insert(line.clone()) {
             lines.push(line);
+            if let Some((c, satz)) = p.code.as_deref().and_then(|c| Some((c, erklaere(c)?))) {
+                lines.push(format!("    {c}: {satz}"));
+            }
             // Betroffene Codezeilen eingerückt darunter; bei mehreren Zeilen mit Zeilennummer
             let code_lines = code(&p.path, p.line, p.end).unwrap_or_default();
             let n = code_lines.len();
@@ -263,7 +269,7 @@ mod tests {
     }
 
     fn p(line: usize, msg: &str, help: &[&str], is_error: bool) -> Problem {
-        Problem { path: "src/main.rs".into(), line, end: line, cols: 8..13, msg: msg.into(), help: help.iter().map(|h| h.to_string()).collect(), is_error, fixes: Vec::new() }
+        Problem { path: "src/main.rs".into(), line, end: line, cols: 8..13, msg: msg.into(), help: help.iter().map(|h| h.to_string()).collect(), is_error, fixes: Vec::new(), code: None }
     }
 
     #[test]
@@ -274,13 +280,18 @@ mod tests {
             p(3, "mismatched types", &[], true),
         ];
         assert_eq!(
-            kompakt(&probs, false, |_, a, _| (a == 3).then(|| vec!["    let x: i32 = \"hallo\";".into()])),
+            kompakt(&probs, false, |_, a, _| (a == 3).then(|| vec!["    let x: i32 = \"hallo\";".into()]), |_| None),
             "src/main.rs:4:9 Fehler: Die Typen passen nicht zusammen\n    let x: i32 = \"hallo\";\n\
              src/main.rs:2:9 Warnung: Variable `Name` sollte klein_mit_unterstrich heißen | Lösung: so schreiben: `name`\n\
              1 Fehler, 1 Warnung.\n"
         );
-        assert!(kompakt(&probs, true, |_, _, _| None).starts_with("src/main.rs:4:9 error: mismatched types\n"));
-        assert_eq!(kompakt(&[], false, |_, _, _| None), "Keine Probleme.\n");
+        assert!(kompakt(&probs, true, |_, _, _| None, |_| None).starts_with("src/main.rs:4:9 error: mismatched types\n"));
+        assert_eq!(kompakt(&[], false, |_, _, _| None, |_| None), "Keine Probleme.\n");
+        // Fehlercode bekommt eine Zeile Erklärung unter die Meldung
+        let mut e = p(2, "use of moved value: `v`", &[], true);
+        e.code = Some("E0382".into());
+        let out = kompakt(&[e], false, |_, _, _| None, |c| (c == "E0382").then(|| "Wert nach dem Verschieben benutzt.".into()));
+        assert_eq!(out.lines().nth(1), Some("    E0382: Wert nach dem Verschieben benutzt."));
     }
 
     #[test]
@@ -289,12 +300,12 @@ mod tests {
         fehler.end = 11;
         let code = |_: &str, a: usize, b: usize| Some((a..=b).map(|n| format!("    zeile{n}")).collect());
         assert_eq!(
-            kompakt(&[fehler], false, code),
+            kompakt(&[fehler], false, code, |_| None),
             "src/main.rs:10:9 Fehler: Die Typen passen nicht zusammen\n      10|     zeile9\n      11|     zeile10\n      12|     zeile11\n1 Fehler, 0 Warnungen.\n"
         );
         let mut lang = p(0, "mismatched types", &[], true);
         lang.end = 19;
-        let out = kompakt(&[lang], false, code);
+        let out = kompakt(&[lang], false, code, |_| None);
         assert_eq!(out.lines().count(), 1 + 8 + 1 + 1, "8 Zeilen Code, eine Kürzung, eine Summe");
         assert!(out.contains("… 12 Zeilen …") && out.contains("  20|") && !out.contains("   5|"));
     }
