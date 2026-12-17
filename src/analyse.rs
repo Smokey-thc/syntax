@@ -320,6 +320,7 @@ fn sieht_aus_wie_pfad(t: &str) -> bool {
 pub fn stil(path: &str, text: &str) -> Vec<crate::backend::Problem> {
     use crate::backend::{Edit, Fix, Problem};
     static RETURN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(\s*)return (.+);\s*$").unwrap());
+    static GET: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\.get\([^()]*\)$").unwrap());
     static PTR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r":\s*&(String|Vec<([^<>]+)>|Box<([^<>]+)>)").unwrap());
 
     let lines: Vec<&str> = text.split('\n').collect();
@@ -327,6 +328,9 @@ pub fn stil(path: &str, text: &str) -> Vec<crate::backend::Problem> {
     let indent = |l: &str| l.len() - l.trim_start().len();
     let mut out = Vec::new();
     let mut anfang = 0; // Byte, an dem die Zeile im ganzen Text beginnt
+    // Blöcke, in denen nicht gemeldet wird: (Klammertiefe davor, true = `#[allow(clippy::…)]`, false = Trait/`impl … for`)
+    let mut bloecke: Vec<(usize, bool)> = Vec::new();
+    let (mut tiefe, mut warte_allow, mut warte_trait) = (0usize, false, false);
     for (n, line) in lines.iter().enumerate() {
         let art = &art[anfang..anfang + line.len()];
         anfang += line.len() + 1;
@@ -334,6 +338,37 @@ pub fn stil(path: &str, text: &str) -> Vec<crate::backend::Problem> {
         let code = &line[..art.iter().position(|&a| a == KOMMENTAR).unwrap_or(line.len())];
         let im_text = |b: usize| art.get(b).is_some_and(|&a| a != CODE);
         let ch = |b: usize| line[..b].chars().count();
+        // Klammertiefe mitzählen, um zu wissen, wann ein Block mit `allow` oder ein Trait endet
+        let t = code.trim_start();
+        let zaehl = |z: u8| code.bytes().enumerate().filter(|&(i, b)| b == z && !im_text(i)).count();
+        let nach = (tiefe + zaehl(b'{')).saturating_sub(zaehl(b'}'));
+        let allow = t.starts_with("#[allow(") && t.contains("clippy::");
+        // Makro-Code (`$x` in macro_rules!, `#x` in quote!) ist kein echtes Rust
+        let makro = code.char_indices().any(|(i, c)| !im_text(i) && (c == '$' || c == '#' && code[i + 1..].starts_with(|d: char| d.is_alphanumeric() || d == '(' || d == '{')));
+        let stumm = makro || warte_allow || allow || bloecke.iter().any(|b| b.1);
+        let im_trait = bloecke.iter().any(|b| !b.1);
+        if t.starts_with("#![allow(") && t.contains("clippy::") {
+            bloecke.push((tiefe, true));
+        }
+        warte_allow |= allow;
+        let kopf = t.trim_start_matches("pub ").trim_start_matches("unsafe ");
+        warte_trait |= kopf.starts_with("trait ") || kopf.starts_with("impl") && t.contains(" for ");
+        if nach > tiefe {
+            if warte_allow {
+                bloecke.push((tiefe, true));
+            }
+            if warte_trait {
+                bloecke.push((tiefe, false));
+            }
+        }
+        if nach > tiefe || !t.is_empty() && !t.starts_with("#[") && !t.starts_with("impl") && !t.starts_with("where") && (t.ends_with(';') || t.ends_with('}')) {
+            (warte_allow, warte_trait) = (false, false);
+        }
+        bloecke.retain(|b| nach > b.0 || b.0 == 0 && nach == 0 && t.starts_with("#!"));
+        tiefe = nach;
+        if stumm {
+            continue;
+        }
         // Steht der Treffer für sich? Davor nur Anfang, Klammer, Komma, `=`, `&&` … sonst bindet z. B. `a + b == None` anders
         let frei = |b: usize| {
             let v = line[..b].trim_end();
@@ -370,6 +405,11 @@ pub fn stil(path: &str, text: &str) -> Vec<crate::backend::Problem> {
                 if ausdruck == Some("self") || c.get(1).is_some_and(|g| g.as_str().starts_with("let ")) {
                     continue; // `self.len() == 0` steckt oft in is_empty() selbst; `if let … { true }` ist kein bool
                 }
+                // `.map(|x| *x)` kopiert nur bei Referenzen, z. B. nach `.iter()`; `.map(|b| *b)` auf einer Box packt aus
+                let davor = &code[..m.start()];
+                if [".cloned()", ".copied()"].contains(&r.neu) && !(davor.ends_with(".iter()") || davor.ends_with(".first()") || davor.ends_with(".last()") || davor.ends_with(".peek()") || GET.is_match(davor)) {
+                    continue;
+                }
                 let unsicher = r.merk.contains('?') || ausdruck.is_some_and(|a| a.contains('('));
                 if let Some((x, y)) = r.merk.split_once('=').and_then(|(_, g)| Some((g[..1].parse::<usize>().ok()?, g[1..2].parse::<usize>().ok()?))) {
                     if c.get(x).map(|m| m.as_str()) != c.get(y).map(|m| m.as_str()) {
@@ -382,7 +422,8 @@ pub fn stil(path: &str, text: &str) -> Vec<crate::backend::Problem> {
                 add(m.start(), m.end(), r.en, help, neu, !unsicher);
             }
         }
-        if line.trim_start().starts_with("fn ") || line.contains(" fn ") {
+        // in Traits und `impl … for` ist die Signatur vorgegeben
+        if !im_trait && (line.trim_start().starts_with("fn ") || line.contains(" fn ")) {
             for c in PTR.captures_iter(code) {
                 let m = c.get(1).unwrap();
                 if im_text(m.start()) || m.as_str().contains(['\'', '+']) {
@@ -623,7 +664,16 @@ pub fn deutsch(msg: &str) -> Option<String> {
             (r"^unreachable statement$", "Dieser Code wird nie erreicht"),
             (r"^this file contains an unclosed delimiter$", "Hier fehlt eine schließende Klammer"),
             (r"^unexpected closing delimiter: `(.+)`$", "Eine `$1` zu viel"),
+            (r"^no method named `(.+)` found for \w+(?: \w+)? `(.+)` in the current scope$", "`$2` hat keine Methode `$1`"),
             (r"^no method named `(.+)` found for (.+) in the current scope$", "`$2` hat keine Methode `$1`"),
+            (r"^cannot borrow `(.+)` as mutable more than once at a time$", "`$1` wird hier zum zweiten Mal veränderbar ausgeliehen, die erste Ausleihe ist noch aktiv"),
+            (r"^cannot borrow `(.+)` as (im)?mutable because it is also borrowed as (im)?mutable$", "`$1` ist schon ausgeliehen und kann hier nicht nochmal so ausgeliehen werden"),
+            (r"^non-exhaustive patterns: (.+) not covered$", "Im `match` fehlt ein Fall: $1"),
+            (r"^`(.+)` doesn't implement `std::fmt::Display`$", "`$1` kann man nicht mit `{}` ausgeben. `{:?}` nehmen oder `Display` einbauen"),
+            (r"^`(.+)` doesn't implement `Debug`$", "`$1` kann man nicht mit `{:?}` ausgeben. `#[derive(Debug)]` drüber schreiben"),
+            (r"^missing lifetime specifier$", "Hier fehlt eine Lebenszeit, z. B. `<'a>` an der Funktion und `&'a` am Rückgabewert"),
+            (r"^provide the arguments?: `(.+)`$", "Wert ergänzen: `$1`"),
+            (r"^ensure that all possible cases are being handled by adding a match arm with a wildcard pattern(.*)$", "fehlenden Fall ergänzen oder `_ => …` anhängen"),
             (r"^no field `(.+)` on type `(.+)`$", "`$2` hat kein Feld `$1`"),
             (r"^missing field `(.+)` in initializer of `(.+)`$", "Beim Anlegen von `$2` fehlt das Feld `$1`"),
             (r"^this function takes (\d+) arguments? but (\d+) arguments? (was|were) supplied$", "Die Funktion will $1 Werte, bekommt aber $2"),
@@ -818,6 +868,26 @@ mod tests {
         }
         assert!(stil("a.rs", "fn f(b: &Box<'a, T>, d: &Box<dyn A + Send>) {}").is_empty());
         assert!(stil("a.rs", "let c = x as u8 as char;").is_empty());
+        // Fehlalarme aus dem zweiten Durchlauf: vorgegebene Signaturen, bewusst abgeschaltete Regeln, Makro-Code
+        for still in [
+            "impl From<&String> for W {\n    fn from(s: &String) -> Self { W }\n}",
+            "impl<T> X for Y<T>\nwhere\n    T: Clone,\n{\n    fn f(v: &Vec<T>) {}\n}",
+            "trait Z {\n    fn z(&self, v: &Vec<i32>);\n}",
+            "#[allow(clippy::len_zero)]\nfn f(v: &[u8]) -> bool {\n    v.len() == 0\n}",
+            "#[allow(clippy::bool_comparison)]\nlet a = b == true;",
+            "#![allow(clippy::len_zero)]\nfn f(v: &[u8]) -> bool { v.len() == 0 }",
+            "macro_rules! m {\n    ($x:expr) => { $x.len() == 0 };\n}",
+            "quote! { if #name.len() == 0 { } }",
+            "let r = b.downcast().map(|boxed| *boxed);",
+            "fn cloned(self) -> N<T> { self.map(|v| v.clone()) }",
+        ] {
+            assert!(stil("a.rs", still).is_empty(), "{still}: {:?}", stil("a.rs", still).iter().map(|p| &p.msg).collect::<Vec<_>>());
+        }
+        // … aber nach so einem Block wird wieder geprüft
+        let p = stil("a.rs", "#[allow(clippy::len_zero)]\nfn f(v: &[u8]) -> bool {\n    v.len() == 0\n}\nfn g(v: &Vec<u8>) -> bool { v.len() == 0 }");
+        assert_eq!(p.iter().map(|p| p.line).collect::<Vec<_>>(), [4, 4]);
+        let p = stil("a.rs", "impl A for B {\n    fn f(&self) {}\n}\nfn g(s: &String) {}");
+        assert_eq!(p.iter().map(|p| p.line).collect::<Vec<_>>(), [3]);
         assert_eq!(korrigiert("    i = i + 1;"), "    i += 1;");
         // Unsichere Regeln melden sich, ändern aber nichts
         for nur_hinweis in ["let n = v.iter().count();", "let k = v.iter().map(|s| s.clone());", "let k = v.iter().map(|x| *x);", "x = x * faktor;", "let n = s.as_bytes().len();", "for x in v.iter().skip(0) {", "let k = v.into_iter().map(|x| x);"] {

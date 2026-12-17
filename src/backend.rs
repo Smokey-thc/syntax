@@ -346,7 +346,11 @@ fn parse_check(stdout: &str) -> (Vec<Problem>, Vec<String>) {
             text.extend(r.lines().map(str::to_owned));
         }
         let spans = m["spans"].as_array().map(Vec::as_slice).unwrap_or_default();
-        let Some(span) = spans.iter().find(|s| s["is_primary"] == true) else { continue };
+        let Some(mut span) = spans.iter().find(|s| s["is_primary"] == true) else { continue };
+        // Steht der Fehler in einem Makro der Standardbibliothek (`println!` …), zur Aufrufstelle im eigenen Code gehen
+        while std::path::Path::new(span["file_name"].as_str().unwrap_or("")).is_absolute() && span["expansion"]["span"].is_object() {
+            span = &span["expansion"]["span"];
+        }
         let num = |k: &str| span[k].as_u64().unwrap_or(1).saturating_sub(1) as usize;
         let (a, mut b) = (num("column_start"), num("column_end"));
         if span["line_end"] != span["line_start"] {
@@ -373,8 +377,8 @@ fn hints(m: &serde_json::Value) -> Vec<String> {
     let kids = m["children"].as_array().map(Vec::as_slice).unwrap_or_default();
     kids.iter()
         .filter(|c| c["level"] == "help" || c["level"] == "note")
-        // "`#[warn(x)]` on by default" und Doku-Links helfen beim Beheben nicht
-        .filter(|c| c["message"].as_str().is_some_and(|t| !t.contains("on by default") && !t.contains("further information")))
+        // "`#[warn(x)]` on by default", Doku-Links und "function defined here" helfen beim Beheben nicht
+        .filter(|c| c["message"].as_str().is_some_and(|t| !t.contains("on by default") && !t.contains("further information") && !t.ends_with("defined here")))
         .map(|c| {
             let mut h = c["message"].as_str().unwrap_or("").to_owned();
             let fix = c["spans"].as_array().into_iter().flatten().find_map(|s| s["suggested_replacement"].as_str());
