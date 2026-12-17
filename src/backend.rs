@@ -301,9 +301,9 @@ pub fn cargo_check(root: PathBuf, clippy: bool, tx: Sender<Msg>, wake: Wake) {
         let msg = match out {
             Ok(out) => {
                 let (mut problems, mut text) = parse_check(&String::from_utf8_lossy(&out.stdout));
-                if !clippy {
-                    problems.extend(own_style(&root));
-                }
+                // Eigene Stilregeln immer: Clippy meldet bei Compilerfehlern gar keine Warnungen
+                problems.extend(own_style(&root));
+                doppelte_weg(&mut problems);
                 if text.is_empty() || !out.status.success() {
                     // Fehler ohne JSON, z. B. kaputte Cargo.toml, stehen nur in stderr
                     text.extend(String::from_utf8_lossy(&out.stderr).lines().map(str::to_owned));
@@ -318,6 +318,13 @@ pub fn cargo_check(root: PathBuf, clippy: bool, tx: Sender<Msg>, wake: Wake) {
 }
 
 /// Eigene Stil-Regeln über alle .rs-Dateien, wenn Clippy nicht läuft.
+/// Gleiche Meldung an gleicher Stelle nur einmal: --all-targets meldet Fehler fürs Programm und für die Tests,
+/// und Clippy findet manches, was die eigenen Regeln auch finden (dann gewinnt der erste, Clippy hat oft den besseren Fix).
+fn doppelte_weg(problems: &mut Vec<Problem>) {
+    let mut schon = std::collections::HashSet::new();
+    problems.retain(|p| schon.insert((p.path.clone(), p.line, p.cols.clone(), p.msg.clone())));
+}
+
 fn own_style(root: &Path) -> Vec<Problem> {
     let mut out = Vec::new();
     let lints = crate::analyse::Lints::aus_projekt(root);
@@ -424,6 +431,14 @@ pub fn has_clippy() -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn doppelte_meldungen_einmal() {
+        let p = |line: usize, msg: &str| Problem { path: "src/main.rs".into(), line, end: line, cols: 4..9, msg: msg.into(), help: Vec::new(), is_error: true, fixes: Vec::new(), code: None };
+        let mut v = vec![p(4, "cannot find value"), p(4, "cannot find value"), p(5, "cannot find value"), p(4, "andere Meldung")];
+        doppelte_weg(&mut v);
+        assert_eq!(v.len(), 3);
+    }
+
     use super::*;
 
     #[test]
