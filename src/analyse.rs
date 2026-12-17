@@ -311,6 +311,23 @@ impl Wissen {
         names.into_iter().take(max).filter_map(|n| Some((n.as_str(), self.methode(n)?.wirkung.as_str()))).collect()
     }
 
+    /// Wie `zeile`, aber mit Blick auf die ganze Datei (mit neu.rs: Methoden nach dem sichtbaren Typ erklären).
+    pub fn zeile_in(&self, line: &str, datei: &str) -> Vec<Hinweis> {
+        #[cfg(neu)]
+        return crate::neu::zeile(self, line, datei);
+        #[cfg(not(neu))]
+        {
+            let _ = datei;
+            self.zeile(line)
+        }
+    }
+
+    /// Die Methode `name` genau von Typ `typ`: (Wirkung, Kategorie)
+    #[cfg(neu)]
+    pub fn methode_von(&self, name: &str, typ: &str) -> Option<(&str, &str)> {
+        self.nach_name.get(name)?.iter().find(|m| m.typ == typ).map(|m| (m.wirkung.as_str(), m.kategorie.as_str()))
+    }
+
     /// Erklärt eine Zeile. Kommentare und Textinhalte werden nicht als Code gelesen.
     pub fn zeile(&self, line: &str) -> Vec<Hinweis> {
         let (code, texte) = ohne_text(line);

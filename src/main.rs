@@ -1954,7 +1954,7 @@ impl App {
         }
         let mut hints: Vec<analyse::Hinweis> = Vec::new();
         for l in &lines {
-            for h in w.zeile(l) {
+            for h in w.zeile_in(l, text) {
                 if !hints.contains(&h) {
                     hints.push(h);
                 }
@@ -2769,7 +2769,7 @@ impl App {
                 if let Some(Ok(w)) = &self.wissen {
                     let (a, b) = self.sel_lines;
                     for (n, l) in self.files[active].text.split('\n').enumerate().skip(a).take((b - a + 1).min(60)) {
-                        let hs = w.zeile(l);
+                        let hs = w.zeile_in(l, &self.files[active].text);
                         if !hs.is_empty() {
                             let text: Vec<&str> = hs.iter().take(3).map(|h| h.text.as_str()).collect();
                             if let Some(&(s, len)) = starts.get(n) {

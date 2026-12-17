@@ -151,7 +151,7 @@ fn erklaeren(ziel: &str, db: &Path) -> Result<String, String> {
             continue; // leer oder nur Klammern: nichts zu erklären
         }
         out += &format!("{}:{}  {}\n", datei, von + k, line.trim());
-        for h in w.zeile(line) {
+        for h in w.zeile_in(line, &text) {
             out += &format!("    {}: {}\n", h.code, h.text);
         }
     }

@@ -154,6 +154,50 @@ fn genug_stellen(zahl: &str, msg: &str) -> bool {
     stellen >= mindestens
 }
 
+/// Erklärt eine Zeile wie `Wissen::zeile`, nimmt bei Methoden aber den Typ, der in der Datei steht:
+/// `zahlen.insert(…)` mit `zahlen: HashMap<…>` ist `HashMap::insert`, nicht `Vec::insert`.
+pub fn zeile(w: &crate::analyse::Wissen, line: &str, datei: &str) -> Vec<crate::analyse::Hinweis> {
+    let mut hs = w.zeile(line);
+    if !hs.iter().any(|h| h.code.starts_with('.')) {
+        return hs;
+    }
+    // shortcut: Typen nur für den zuletzt gefragten Text gemerkt (Zeiger + Länge), reicht, weil die GUI pro Bild dieselbe Datei fragt
+    static MERK: LazyLock<std::sync::Mutex<Option<(usize, usize, Typen)>>> = LazyLock::new(|| std::sync::Mutex::new(None));
+    let mut merk = MERK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let schluessel = (datei.as_ptr() as usize, datei.len());
+    if merk.as_ref().map(|m| (m.0, m.1)) != Some(schluessel) {
+        *merk = Some((schluessel.0, schluessel.1, Typen::neu(&[(String::new(), datei.to_owned())])));
+    }
+    let typen = &merk.as_ref().unwrap().2;
+    for h in &mut hs {
+        let Some(name) = h.code.strip_prefix('.').and_then(|c| c.strip_suffix("()")) else { continue };
+        let Some(pos) = line.find(&format!(".{name}(")) else { continue };
+        let Some(geschrieben) = typen.0.get(name_davor(line, pos)) else { continue };
+        if let Some((k, wirkung, kat)) = geschrieben.iter().flat_map(|t| kandidaten(t)).find_map(|k| w.methode_von(name, &k).map(|(a, b)| (k, a, b))) {
+            // die Atomic-Texte in der Datenbank kommen von AtomicBool
+            h.text = if k == "Atomic" { wirkung.replace("das bool", "den Atomic-Wert").replace("dem bool", "dem Atomic-Wert") } else { wirkung.to_owned() };
+            h.kategorie = kat.to_owned();
+        }
+    }
+    hs
+}
+
+/// Typnamen in der Datenbank zu einem geschriebenen Typ, außen zuerst:
+/// `Arc<Mutex<Vec<u8>>>` → Arc, Mutex, Vec, slice; `AtomicUsize` → Atomic; `&[u8]` → slice
+fn kandidaten(typ: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for w in typ.split(|z: char| !z.is_alphanumeric() && z != '_').filter(|w| w.starts_with(|z: char| z.is_ascii_uppercase()) || *w == "str") {
+        out.push(if w.starts_with("Atomic") { "Atomic".to_owned() } else { w.to_owned() });
+        if w == "Vec" {
+            out.push("slice".to_owned()); // Vec erbt die Slice-Methoden (swap, sort, …)
+        }
+    }
+    if typ.replace("mut ", "").trim_start_matches(['&', ' ']).starts_with('[') {
+        out.insert(0, "slice".to_owned());
+    }
+    out
+}
+
 /// Deutsche Texte für die Meldungen oben.
 pub fn deutsch(msg: &str) -> Option<String> {
     static MUSTER: LazyLock<Vec<(Regex, &str)>> = LazyLock::new(|| {
@@ -222,6 +266,14 @@ mod tests {
         assert!(!hat(paare, "fn devices() -> Vec<(String, u8)> {\n    Vec::new()\n}\n", "map's keys"));
         assert!(hat(paare, "fn devices() -> HashMap<String, u8> {\n    HashMap::new()\n}\n", "map's keys"));
         assert!(!hat("fn f(m: &serde_json::Map<String, Value>) {\n    for (_, x) in m {\n        g(x);\n    }\n}\n", "", "map's values"));
+    }
+
+    #[test]
+    fn typen_fuer_methoden() {
+        assert_eq!(kandidaten("Arc<Mutex<Vec<u8>>>"), ["Arc", "Mutex", "Vec", "slice"]);
+        assert_eq!(kandidaten("AtomicUsize"), ["Atomic"]);
+        assert_eq!(kandidaten("&mut [u8]"), ["slice"]);
+        assert_eq!(kandidaten("HashMap<String, u32>"), ["HashMap", "String"]);
     }
 
     #[test]
