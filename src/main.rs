@@ -8,7 +8,7 @@ use eframe::egui::{
 use egui_phosphor::regular as ic;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ops::Range;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, Sender};
 
 mod analyse;
@@ -406,6 +406,8 @@ const EN: &[(&str, &str)] = &[
     ("Behoben in", "Fixed in"), ("Datei", "file"), ("Keine sicheren Korrekturen gefunden", "No safe fixes found"),
     ("wurde außerhalb geändert, deine Änderungen sind noch nicht gespeichert", "changed on disk, your changes are not saved yet"),
     ("↑↓ wählen · Enter/Tab einsetzen · Esc schließen", "↑↓ choose · Enter/Tab insert · Esc close"),
+    ("Kein Cargo-Projekt gefunden: öffne den Ordner mit der Cargo.toml, dann prüft Syntax beim Speichern.", "No Cargo project found: open the folder with Cargo.toml, then Syntax checks on save."),
+    ("prüft …", "checking …"), ("kein Cargo-Projekt", "no Cargo project"),
     ("Dateien", "Files"), ("Suche", "Search"), ("Probleme", "Problems"), ("Ausgabe", "Output"),
 ];
 
@@ -575,6 +577,7 @@ struct App {
     term_pid: Option<u32>, // läuft gerade ein Befehl im Terminal?
     term_cwd: Option<PathBuf>,
     checking: bool,
+    check_dir: PathBuf, // Ordner mit der Cargo.toml, in dem der laufende Check läuft
     check_again: bool,
     find_hits: Vec<Range<usize>>, // Byte-Bereiche in der aktiven Datei
     find_cur: usize,
@@ -654,6 +657,7 @@ impl Default for App {
             term_pid: None,
             term_cwd: None,
             checking: false,
+            check_dir: PathBuf::new(),
             check_again: false,
             find_hits: Vec::new(),
             find_cur: 0,
@@ -880,6 +884,15 @@ impl App {
                     }
                 }
                 Msg::Check(mut problems, out) => {
+                    // Pfade kommen relativ zur Cargo.toml, die Dateien hier relativ zum geöffneten Ordner
+                    let root = self.root.clone().unwrap_or_default();
+                    let neu = |p: &str| relativ(&self.check_dir, &root, p);
+                    for p in &mut problems {
+                        p.path = neu(&p.path);
+                        for e in p.fixes.iter_mut().flat_map(|f| f.edits.iter_mut()) {
+                            e.path = neu(&e.path);
+                        }
+                    }
                     self.ensure_wissen();
                     if let (Some(Ok(w)), false) = (&self.wissen, english()) {
                         // deutsche Erklärung aus dem Rust-Wissen-Vault als letzter Hinweis
@@ -1039,20 +1052,29 @@ impl App {
         self.root.as_ref().is_some_and(|r| r.join("Cargo.toml").exists())
     }
 
+    /// Ordner mit der Cargo.toml für die offene Datei: der geöffnete Ordner, ein Ordner darüber
+    /// (nur `src` geöffnet) oder ein Unterordner (ganzer Desktop geöffnet, Datei liegt in `dc_rust/src`).
+    fn cargo_dir(&self) -> Option<PathBuf> {
+        let root = self.root.as_ref()?;
+        let start = self.active.map_or_else(|| root.clone(), |i| root.join(&self.files[i].path));
+        start.ancestors().chain(root.ancestors()).find(|d| d.join("Cargo.toml").is_file()).map(Path::to_path_buf)
+    }
+
     /// cargo check im Hintergrund; füllt danach Probleme und Ausgabe.
     fn start_check(&mut self) {
-        if !self.has_cargo() {
+        let Some(dir) = self.cargo_dir() else {
+            self.output = vec![tr("Kein Cargo-Projekt gefunden: öffne den Ordner mit der Cargo.toml, dann prüft Syntax beim Speichern.").to_owned()];
             return;
-        }
+        };
         if self.checking {
             self.check_again = true;
             return;
         }
         self.checking = true;
         self.output = vec!["cargo check läuft …".into()];
-        let root = self.root.clone().unwrap_or_default();
+        self.check_dir = dir.clone();
         let clippy = self.clippy && *self.has_clippy.get_or_insert_with(backend::has_clippy);
-        backend::cargo_check(root, clippy, self.tx.clone(), self.wake.clone());
+        backend::cargo_check(dir, clippy, self.tx.clone(), self.wake.clone());
     }
 
     fn refresh_git(&mut self) {
@@ -1492,6 +1514,14 @@ impl App {
                 if item(ui, format!("{} {errors}  {} {warnings}", ic::X_CIRCLE, ic::WARNING)) {
                     self.panel = true;
                     self.panel_tab = PanelTab::Problems;
+                }
+                // Der erste Check eines Projekts baut alle Crates: ohne Anzeige sieht das aus wie "keine Fehler"
+                let stand = if self.checking { Some(tr("prüft …")) } else { self.output.first().filter(|l| l.starts_with(tr("Kein Cargo-Projekt"))).map(|_| tr("kein Cargo-Projekt")) };
+                if let Some(s) = stand {
+                    if item(ui, s.to_owned()) {
+                        self.panel = true;
+                        self.panel_tab = PanelTab::Output;
+                    }
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.add_space(6.0);
@@ -3208,6 +3238,12 @@ fn link(ui: &mut Ui, icon: &str, label: &str, t: &Theme) -> Response {
     ui.add(egui::Button::new(text).frame(false)).on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
+/// Pfad aus cargo (relativ zur Cargo.toml in `dir`) umrechnen auf relativ zum geöffneten Ordner `root`.
+fn relativ(dir: &Path, root: &Path, pfad: &str) -> String {
+    // liegt die Datei außerhalb des geöffneten Ordners, bleibt der Pfad, wie cargo ihn meldet
+    dir.join(pfad).strip_prefix(root).map_or_else(|_| pfad.to_owned(), |r| r.to_string_lossy().replace('\\', "/"))
+}
+
 /// Tooltip eines Problems: ganze Meldung plus was rustc zum Ändern vorschlägt.
 fn problem_tip(ui: &mut Ui, p: &Problem, t: &Theme) {
     ui.set_max_width(520.0);
@@ -3419,6 +3455,15 @@ fn highlight(text: &str, name: &str, font: &FontId, t: &Theme) -> LayoutJob {
 }
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn pfade_von_cargo_zum_geoeffneten_ordner() {
+        let p = |dir: &str, root: &str, pfad: &str| relativ(Path::new(dir), Path::new(root), pfad);
+        assert_eq!(p("C:/d/bot", "C:/d/bot", "src/main.rs"), "src/main.rs", "Projektordner offen");
+        assert_eq!(p("C:/d/bot", "C:/d", "src/main.rs"), "bot/src/main.rs", "Desktop offen");
+        assert_eq!(p("C:/d/bot", "C:/d/bot/src", "src/main.rs"), "main.rs", "nur src offen");
+        assert_eq!(p("C:/d/bot", "C:/d/bot/src", "build.rs"), "build.rs", "außerhalb: unverändert");
+    }
+
     use super::*;
 
     #[test]

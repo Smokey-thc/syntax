@@ -1382,7 +1382,7 @@ mod tests {
     fn test_wissen() -> Wissen {
         // eigener Ordner pro Test: parallele Tests würden sich die Dateien sonst halb überschreiben
         let name = std::thread::current().name().unwrap_or("x").replace("::", "_");
-        let dir = std::env::temp_dir().join("syntax_analyse_test").join(name);
+        let dir = std::env::temp_dir().join("syntax_analyse_test").join(name).join("_daten"); // Vault = Ordner darüber, pro Test eigener
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(
             dir.join("methoden.json"),
