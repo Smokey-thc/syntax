@@ -34,8 +34,75 @@ pub struct Wissen {
 
 /// Typen, die beim Raten einer Methode zuerst zählen (".push()" ist meistens Vec::push)
 const BELIEBT: &[&str] = &[
-    "Vec", "String", "str", "Option", "Result", "HashMap", "Iterator", "slice", "File", "Path", "PathBuf", "HashSet",
+    "Vec", "String", "Clone", "Mutex", "str", "Option", "Result", "HashMap", "Iterator", "slice", "File", "Path", "PathBuf", "HashSet",
     "char", "BTreeMap", "VecDeque", "Command", "Box", "Rc", "Arc",
+];
+
+/// Häufige Crates (Discord-Bots, Web, async), die nicht in der Std-Datenbank stehen.
+/// Schlüssel wie bei Pfad-Aufrufen die letzten zwei Teile ("tokio::spawn", "Shard::new"), ein Typname ("Intents"),
+/// ein Attribut ("#[tokio::main]") oder eine Methode (".json()", nur wenn die Std-Datenbank sie nicht kennt).
+const CRATES: &[(&str, &str, &str)] = &[
+    // tokio
+    ("#[tokio::main]", "startet die async-Laufzeit von tokio, damit `main` async sein darf", "thread"),
+    ("#[tokio::test]", "Test, der in der async-Laufzeit von tokio läuft", "pruefen"),
+    ("tokio::spawn", "startet eine async-Aufgabe, die nebenher läuft", "thread"),
+    ("signal::ctrl_c", "wartet, bis Strg+C gedrückt wird", "eingabe"),
+    ("time::sleep", "wartet async die angegebene Zeit, ohne den Thread zu blockieren", "zeit"),
+    ("tokio::select", "wartet auf mehrere Futures und nimmt das, das zuerst fertig ist", "thread"),
+    ("tokio::join", "wartet auf mehrere Futures gleichzeitig, bis alle fertig sind", "thread"),
+    ("task::spawn_blocking", "führt blockierenden Code in einem eigenen Thread aus", "thread"),
+    ("time::interval", "Taktgeber, der in festen Abständen weiterläuft", "zeit"),
+    ("mpsc::channel", "legt einen Kanal an, um Nachrichten zwischen Aufgaben zu schicken", "synchronisation"),
+    // twilight
+    ("Shard::new", "baut die Verbindung zum Discord-Gateway (Bot-Token und Intents)", "netzwerk"),
+    ("Shard", "Verbindung zum Discord-Gateway, über die die Ereignisse kommen", "netzwerk"),
+    ("ShardId", "Nummer der Gateway-Verbindung (bei kleinen Bots nur eine)", "netzwerk"),
+    ("Intents", "legt fest, welche Discord-Ereignisse der Bot bekommt", "netzwerk"),
+    ("GatewayIntents", "legt fest, welche Discord-Ereignisse der Bot bekommt", "netzwerk"),
+    ("Event", "ein Ereignis von Discord, z. B. neue Nachricht oder Mitglied beigetreten", "netzwerk"),
+    // serenity / poise
+    ("Client::builder", "baut den Discord-Client aus Token und Intents", "netzwerk"),
+    ("EventHandler", "Trait mit den Funktionen, die bei Discord-Ereignissen aufgerufen werden", "netzwerk"),
+    ("#[async_trait]", "erlaubt async-Funktionen in Traits", "sonstiges"),
+    ("#[poise::command]", "macht die Funktion zu einem Discord-Befehl", "netzwerk"),
+    ("Framework::builder", "baut das Befehls-Framework des Bots", "netzwerk"),
+    // reqwest
+    ("Client::new", "legt einen HTTP-Client an, der Verbindungen wiederverwendet", "netzwerk"),
+    ("reqwest::get", "schickt eine GET-Anfrage an die URL", "netzwerk"),
+    (".json()", "liest die Antwort als JSON oder hängt JSON an die Anfrage", "umwandeln"),
+    (".bearer_auth()", "setzt den Authorization-Header mit Token", "netzwerk"),
+    (".header()", "setzt einen HTTP-Header der Anfrage", "netzwerk"),
+    (".error_for_status()", "macht aus HTTP-Fehlern (4xx/5xx) einen Err", "fehlerbehandlung"),
+    (".multipart()", "hängt Dateien und Felder als Formular an die Anfrage", "netzwerk"),
+    // serde und derive
+    ("#[serde]", "steuert, wie serde dieses Feld oder diesen Typ liest und schreibt", "umwandeln"),
+    ("#[derive(Debug)]", "der Typ kann mit {:?} ausgegeben werden", "ausgabe"),
+    ("#[derive(Clone)]", "der Typ kann mit .clone() kopiert werden", "erstellen"),
+    ("#[derive(Copy)]", "der Typ wird beim Zuweisen kopiert statt verschoben", "speicher"),
+    ("#[derive(Default)]", "der Typ bekommt Standardwerte mit Default::default()", "erstellen"),
+    ("#[derive(PartialEq)]", "der Typ kann mit == verglichen werden", "vergleichen"),
+    ("#[derive(Eq)]", "der Vergleich mit == ist immer eindeutig", "vergleichen"),
+    ("#[derive(Hash)]", "der Typ kann Schlüssel in einer HashMap sein", "sonstiges"),
+    ("#[derive(Serialize)]", "der Typ kann in JSON und andere Formate geschrieben werden", "umwandeln"),
+    ("#[derive(Deserialize)]", "der Typ kann aus JSON und anderen Formaten gelesen werden", "umwandeln"),
+    ("serde_json::from_str", "liest JSON-Text in einen Rust-Wert", "umwandeln"),
+    ("serde_json::to_string", "schreibt einen Rust-Wert als JSON-Text", "umwandeln"),
+    ("serde_json::to_string_pretty", "schreibt einen Rust-Wert als eingerückten JSON-Text", "umwandeln"),
+    ("serde_json::from_value", "wandelt einen JSON-Wert in einen Rust-Typ um", "umwandeln"),
+    ("serde_json::json", "baut einen JSON-Wert direkt im Code", "erstellen"),
+    // anyhow, dotenvy, chrono, rand
+    ("anyhow::bail", "bricht die Funktion mit einem Fehler ab", "fehlerbehandlung"),
+    ("anyhow::anyhow", "baut einen Fehler aus einem Text", "fehlerbehandlung"),
+    (".context()", "hängt eine Beschreibung an den Fehler", "fehlerbehandlung"),
+    (".with_context()", "hängt eine Beschreibung an den Fehler, erst wenn er passiert", "fehlerbehandlung"),
+    ("dotenvy::dotenv", "lädt Variablen aus der .env-Datei (z. B. das Bot-Token)", "datei_lesen"),
+    ("dotenvy::var", "liest eine Variable aus der Umgebung oder der .env-Datei", "lesen"),
+    ("Utc::now", "die aktuelle Zeit in UTC", "zeit"),
+    ("Local::now", "die aktuelle Zeit in der eigenen Zeitzone", "zeit"),
+    ("rand::rng", "Zufallsgenerator des aktuellen Threads", "mathe"),
+    ("rand::thread_rng", "Zufallsgenerator des aktuellen Threads", "mathe"),
+    (".random_range()", "Zufallszahl aus dem Bereich", "mathe"),
+    (".gen_range()", "Zufallszahl aus dem Bereich", "mathe"),
 ];
 
 /// Makros, die in der Datenbank nicht als Methode stehen
@@ -53,6 +120,10 @@ const MAKROS: &[(&str, &str, &str)] = &[
     ("todo", "Platzhalter: bricht ab, weil hier noch Code fehlt", "sonstiges"),
     ("unimplemented", "Platzhalter: bricht ab, weil das noch nicht gebaut ist", "sonstiges"),
     ("dbg", "gibt den Wert zum Debuggen aus und gibt ihn zurück", "ausgabe"),
+    ("matches", "prüft, ob der Wert zu dem Muster passt: true oder false", "pruefen"),
+    ("macro_rules", "legt ein eigenes Makro an", "sonstiges"),
+    ("assert_ne", "bricht ab, wenn die zwei Werte gleich sind", "pruefen"),
+    ("unreachable", "bricht ab: diese Stelle sollte nie erreicht werden", "sonstiges"),
     ("include_str", "bindet eine Datei beim Kompilieren als Text ein", "datei_lesen"),
 ];
 
@@ -131,6 +202,11 @@ const SCHLUESSELWOERTER: &[(&str, &str)] = &[
     ("?", "gibt einen Fehler sofort an den Aufrufer weiter, sonst geht es mit dem Wert weiter"),
 ];
 
+/// Gibt es schon einen Hinweis zu diesem Namen (als Funktion, Methode oder Pfad)?
+fn out_hat(out: &[Hinweis], name: &str) -> bool {
+    out.iter().any(|h| h.code == name || h.code == format!(".{name}()") || h.code.ends_with(&format!("::{name}")) || h.code == format!("{name}!"))
+}
+
 /// Fehlercode-Notizen aus `index.json` und dem Vault daneben. Fehlt etwas, gibt es eben keine Erklärung.
 fn fehlercodes(dir: &Path) -> HashMap<String, (String, String)> {
     let Some(index) = std::fs::read_to_string(dir.join("index.json")).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()) else {
@@ -151,6 +227,20 @@ static PFAD_AUFRUF: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\b([A-Za-z_]\w*(?:::[A-Za-z_]\w*)+)\s*(?:::<[^>]*>)?\s*\(").unwrap());
 static METHODE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\.([a-z_]\w*)\s*(?:::<[^>]*>)?\s*\(").unwrap());
 static MAKRO: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b([a-z_]\w*)!\s*[(\[{]").unwrap());
+static ATTRIBUT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"#\[([\w:]+)(?:\(([^)]*)\))?\]").unwrap());
+static TYPNAME: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b[A-Z]\w*\b").unwrap());
+static FELD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\s*(?:pub(?:\([^)]*\))?\s+)?([a-z_]\w*)\s*:\s*([^=;]+?),?\s*$").unwrap());
+static TYP_ANFANG: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^(?:&|\[|[A-Z]|(?:u|i)(?:8|16|32|64|128|size)\b|f32\b|f64\b|bool\b|char\b|str\b)").unwrap());
+static AUFRUF: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(^|[^\w.:!])([a-z_]\w*)\s*\(").unwrap());
+static ZUWEISUNG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"([\w.\[\]]+)\s*([-+*/])=\s*[^=]").unwrap());
+/// Varianten aus der Prelude: großgeschrieben, darum nicht in der Schlüsselwort-Liste
+const VARIANTEN: &[(&str, &str)] = &[
+    ("Ok", "Erfolg: enthält das Ergebnis"),
+    ("Err", "Fehlschlag: enthält den Fehler"),
+    ("Some", "ein Wert ist da"),
+    ("None", "kein Wert da"),
+];
 static WORT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b[a-z]+\b").unwrap());
 
 impl Wissen {
@@ -199,8 +289,18 @@ impl Wissen {
     }
 
     fn methode(&self, name: &str) -> Option<&Methode> {
+        self.methode_mit(name, "")
+    }
+
+    /// Wie `methode`, aber das erste Argument hilft raten: `|x|` gehört zu Iteratoren, `"…"` zu Strings.
+    fn methode_mit(&self, name: &str, arg: &str) -> Option<&Methode> {
         let alle = self.nach_name.get(name)?;
-        BELIEBT.iter().find_map(|typ| alle.iter().find(|m| m.typ == *typ)).or_else(|| alle.first())
+        let zuerst: &[&str] = match arg.trim_start().chars().next() {
+            Some('|') => &["Iterator", "slice", "Option", "Result"],
+            Some('"' | '\'') => &["str", "String"],
+            _ => &[],
+        };
+        zuerst.iter().chain(BELIEBT).find_map(|typ| alle.iter().find(|m| m.typ == *typ)).or_else(|| alle.first())
     }
 
     /// Methoden, die mit `prefix` anfangen: (Name, Wirkung). Häufige Typen (Vec, String, …) und kurze Namen zuerst.
@@ -224,6 +324,12 @@ impl Wissen {
         let erstes_wort = |prefix: &str| trimmed.strip_prefix(prefix).map(|r| ident(r.trim_start_matches("mut ")));
         if let Some(n) = erstes_wort("fn ").or_else(|| erstes_wort("async fn ")) {
             add(format!("fn {n}"), format!("definiert die Funktion `{n}`"), "sonstiges");
+        } else if let Some(n) = erstes_wort("let ").filter(|n| n.starts_with(char::is_uppercase)) {
+            // let Some(x) = … else { … }: Muster statt Variablenname
+            add("let".into(), format!("packt den Wert aus dem Muster `{n}(…)` aus"), "sonstiges");
+            if code.contains(" else ") || code.trim_end().ends_with(" else {") {
+                add("else".into(), "läuft, wenn das Muster nicht passt, und muss die Funktion oder Schleife verlassen".into(), "fehlerbehandlung");
+            }
         } else if let Some(n) = erstes_wort("let ") {
             let was = if trimmed.starts_with("let mut ") { "veränderbare Variable" } else { "Variable" };
             add(format!("let {n}"), format!("legt die {was} `{n}` an"), "sonstiges");
@@ -247,16 +353,50 @@ impl Wissen {
                 add(format!("{name}!"), (*text).into(), kat);
             }
         }
+        let krate = |k: &str| CRATES.iter().find(|c| c.0 == k);
+        for c in ATTRIBUT.captures_iter(line) {
+            // #[derive(Debug, Serialize)] einzeln nachsehen, sonst das ganze Attribut
+            let schluessel: Vec<String> = match c.get(2).filter(|_| &c[1] == "derive") {
+                Some(a) => a.as_str().split(',').map(|d| format!("#[derive({})]", d.trim().rsplit("::").next().unwrap_or(""))).collect(),
+                None => vec![format!("#[{}]", &c[1])],
+            };
+            let schluessel = if schluessel.iter().any(|k| krate(k).is_some()) { schluessel } else { vec![format!("#[{}]", c[1].split("::").next().unwrap_or(""))] };
+            for k in schluessel {
+                if let Some((k, text, kat)) = krate(&k) {
+                    add((*k).into(), (*text).into(), kat);
+                }
+            }
+        }
+        for c in MAKRO.captures_iter(&code) {
+            if let Some((k, text, kat)) = CRATES.iter().find(|m| m.0.rsplit("::").next() == Some(&c[1]) && m.0.contains("::")) {
+                add(format!("{k}!"), (*text).into(), kat);
+            }
+        }
         for c in PFAD_AUFRUF.captures_iter(&code) {
             let teile: Vec<&str> = c[1].split("::").collect();
             let kurz = teile[teile.len() - 2..].join("::");
             if let Some(m) = self.nach_pfad.get(&kurz) {
                 add(kurz, m.wirkung.clone(), &m.kategorie);
+            } else if let Some((k, text, kat)) = krate(&kurz) {
+                add((*k).into(), (*text).into(), kat);
+            } else if !["std", "core", "alloc", "Self", "self"].contains(&teile[0]) {
+                // nicht in der Datenbank: eigener Code oder eine Crate, wenigstens sagen, was aufgerufen wird
+                let (von, f) = (teile[..teile.len() - 1].join("::"), teile[teile.len() - 1]);
+                let text = if f == "new" { format!("erstellt ein neues `{von}`") } else if f == "default" { format!("erstellt `{von}` mit Standardwerten") } else { format!("ruft `{f}` aus `{von}` auf") };
+                add(kurz, text, "sonstiges");
+            }
+        }
+        for t in TYPNAME.find_iter(&code) {
+            if let Some((k, text, kat)) = krate(t.as_str()) {
+                add((*k).into(), (*text).into(), kat);
             }
         }
         for c in METHODE.captures_iter(&code) {
-            if let Some(m) = self.methode(&c[1]) {
+            let arg = &code[c.get(0).map_or(0, |m| m.end())..];
+            if let Some(m) = self.methode_mit(&c[1], arg) {
                 add(format!(".{}()", &c[1]), m.wirkung.clone(), &m.kategorie);
+            } else if let Some((k, text, kat)) = krate(&format!(".{}()", &c[1])) {
+                add((*k).into(), (*text).into(), kat);
             }
         }
         for w in WORT.find_iter(&code) {
@@ -269,6 +409,34 @@ impl Wissen {
                 add(kw.into(), text.clone(), "sonstiges");
             }
         }
+        // Struct-Feld (`pub name: Typ,`) oder Feld beim Anlegen (`name: wert,`)
+        if let Some(c) = FELD.captures(&code).filter(|_| !trimmed.starts_with("let ") && !code.contains("=>") && !code.contains("::<")) {
+            let wert = c[2].trim();
+            if TYP_ANFANG.is_match(wert) && !wert.contains('(') || wert.starts_with('(') && !wert.contains("::") {
+                add(c[1].to_owned(), format!("Feld `{}` vom Typ `{wert}`", &c[1]), "sonstiges");
+            } else {
+                add(c[1].to_owned(), format!("setzt das Feld `{}`", &c[1]), "aendern");
+            }
+        }
+        if trimmed.starts_with("Self {") || trimmed.starts_with("Self{") {
+            add("Self {".into(), "baut einen neuen Wert vom eigenen Typ".into(), "erstellen");
+        }
+        // Muster aus der Originalzeile: in `code` sind die Texte ausgeblendet
+        if let Some((muster, _)) = line.trim().split_once("=>").filter(|(m, _)| !m.contains('(') && !m.contains("matches!") && trimmed.contains("=>")) {
+            add("=>".into(), format!("Fall `{}` im match", muster.trim()), "vergleichen");
+        }
+        if let Some((links, _)) = trimmed.strip_suffix(';').and_then(|t| t.split_once(" = ")).filter(|(l, _)| !l.starts_with("let ") && !l.starts_with("const ") && !l.starts_with("static ") && !l.starts_with("type ") && !l.contains(['<', '>', '!', '|', '+', '-', '*', '/'])) {
+            add("=".into(), format!("gibt `{}` einen neuen Wert", links.trim()), "aendern");
+        }
+        for c in ZUWEISUNG.captures_iter(&code) {
+            let was = match &c[2] { "+" => "zählt etwas dazu", "-" => "zieht etwas ab", "*" => "multipliziert", _ => "teilt" };
+            add(format!("{}=", &c[2]), format!("`{}` {was}", &c[1]), "aendern");
+        }
+        for w in TYPNAME.find_iter(&code) {
+            if let Some((v, text)) = VARIANTEN.iter().find(|v| v.0 == w.as_str()) {
+                add((*v).into(), (*text).into(), "sonstiges");
+            }
+        }
         if code.contains('?') {
             if let Some(text) = self.syntax.get("?") {
                 add("?".into(), text.clone(), "fehlerbehandlung");
@@ -276,6 +444,25 @@ impl Wissen {
         }
         for t in texte.iter().filter(|t| sieht_aus_wie_pfad(t)) {
             add(format!("\"{t}\""), format!("Pfad: {t}"), "pfadtext");
+        }
+        // Eigene Funktionen und Methoden, die nirgends in der Datenbank stehen: wenigstens sagen, was aufgerufen wird
+                let mut neu = Vec::new();
+        for c in AUFRUF.captures_iter(&code).filter(|_| !trimmed.starts_with('#')) {
+            let n = &c[2];
+            if !["if", "while", "match", "for", "return", "fn", "in", "as", "move", "loop"].contains(&n) && !out_hat(&out, n) && !trimmed.starts_with("fn ") && !trimmed.contains(&format!("fn {n}")) {
+                neu.push((n.to_owned(), format!("ruft die Funktion `{n}` auf")));
+            }
+        }
+        for c in METHODE.captures_iter(&code) {
+            let n = &c[1];
+            if !out_hat(&out, n) {
+                neu.push((format!(".{n}()"), format!("ruft die Methode `{n}` auf")));
+            }
+        }
+        for (code, text) in neu {
+            if !out.iter().any(|h| h.code == code) {
+                out.push(Hinweis { code, text, kategorie: "sonstiges".into() });
+            }
         }
         out
     }
@@ -1217,6 +1404,31 @@ mod tests {
         std::fs::create_dir_all(dir.parent().unwrap().join("t")).unwrap();
         std::fs::write(dir.parent().unwrap().join("t/E0382.md"), "# E0382\n\n## Erklärung\n\nDer Wert wurde verschoben.\n\n## Wichtige Punkte\n\n- x\n").unwrap();
         Wissen::laden(&dir).unwrap()
+    }
+
+    #[test]
+    fn crates_und_eigener_code() {
+        let w = test_wissen();
+        let text = |line: &str| w.zeile(line).into_iter().map(|h| format!("{}: {}", h.code, h.text)).collect::<Vec<_>>();
+        let hat = |line: &str, teil: &str| assert!(text(line).iter().any(|t| t.contains(teil)), "{line}: {:?}", text(line));
+        hat("#[tokio::main]", "async-Laufzeit");
+        hat("tokio::spawn(async move { x().await });", "tokio::spawn: startet eine async-Aufgabe");
+        hat("let mut shard = Shard::new(ShardId::ONE, token, intents);", "Discord-Gateway");
+        hat("let intents = Intents::GUILDS | Intents::MESSAGE_CONTENT;", "Discord-Ereignisse");
+        hat("#[derive(Serialize, Deserialize, Default)]", "#[derive(Deserialize)]");
+        hat("#[serde(default)]", "#[serde]");
+        hat("    pub counter: u32,", "Feld `counter` vom Typ `u32`");
+        hat("        http: Http::new(&token),", "setzt das Feld `http`");
+        hat("    modules::setup(&ctx);", "ruft `setup` aus `modules` auf");
+        hat("    save_json(DATA_FILE, &data);", "ruft die Funktion `save_json` auf");
+        hat("    entry.counter += 1;", "`entry.counter` zählt etwas dazu");
+        hat("    \"GUILD_CREATE\" => {", "Fall `\"GUILD_CREATE\"` im match");
+        hat("let Some(g) = cache.get(id) else { return };", "Muster `Some(…)`");
+        hat("let v = vec.iter().find(|x| **x > 1);", ".find(): ");
+        // Std bleibt vorne: bekannte Methode wird nicht zu "ruft die Methode … auf"
+        assert!(!text("v.push(1);").iter().any(|t| t.contains("ruft die Methode")));
+        assert!(!text("#[derive(Debug)]").iter().any(|t| t.contains("ruft die Funktion")), "Attribute sind keine Aufrufe");
+        assert!(!text("if (a) { b }").iter().any(|t| t.contains("`if`")));
     }
 
     #[test]
