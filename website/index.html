@@ -22,7 +22,7 @@
   --sans: "Segoe UI", system-ui, -apple-system, Roboto, sans-serif;
 }
 * { box-sizing: border-box; }
-html { scroll-behavior: smooth; }
+html { scroll-behavior: smooth; scroll-padding-top: 72px; }
 @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
 body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.6 var(--sans); }
 a { color: var(--strong); }
@@ -37,6 +37,10 @@ nav { display: flex; align-items: center; gap: 28px; height: 64px; }
 .links { display: flex; gap: 24px; margin-left: auto; }
 .links a { color: var(--dim); text-decoration: none; font-size: 15px; }
 .links a:hover { color: var(--strong); }
+/* Kategorie-Tabs, nur auf dem Handy */
+.tabs { display: none; }
+.tabs a { flex: none; padding: 6px 14px; border-radius: 99px; background: var(--card); color: var(--dim); font-size: 14px; text-decoration: none; }
+.tabs a.on { background: var(--accent-soft); color: #c4a6ff; }
 .btn { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; padding: 0 20px; border-radius: 12px; font-weight: 600; font-size: 15px; text-decoration: none; }
 .btn-main { background: var(--accent); color: #16141c; }
 .btn-main:hover { background: #b38fff; color: #16141c; }
@@ -107,7 +111,7 @@ h2 { color: var(--strong); font-size: clamp(28px, 3.4vw, 38px); line-height: 1.1
 .download .intro { margin: 0 auto 28px; }
 .reqs { color: var(--dim); font-size: 14px; margin-top: 18px; }
 
-.langs { display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px; }
+.langs { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; }
 .lang { background: var(--card); border-radius: 16px; padding: 22px 24px; display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .lang b { color: var(--strong); font-size: 18px; }
 .lang span { font-size: 13px; font-weight: 600; padding: 3px 10px; border-radius: 99px; background: var(--line); color: var(--dim); }
@@ -124,14 +128,18 @@ footer .wrap { display: flex; justify-content: space-between; gap: 16px; flex-wr
 @media (max-width: 900px) {
   .hero, .split { grid-template-columns: 1fr; }
   .grid { grid-template-columns: 1fr 1fr; }
-  .langs { grid-template-columns: 1fr 1fr; }
+  .langs { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .body { grid-template-columns: 1fr; }
   .rail, .files { display: none; }
 }
 @media (max-width: 600px) {
   .links { display: none; }
+  html { scroll-padding-top: 116px; }
+  .tabs { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 10px; scrollbar-width: none; }
+  .tabs::-webkit-scrollbar { display: none; }
   .grid { grid-template-columns: 1fr; }
   .hero { padding-top: 48px; }
+  .lang { padding: 16px; }
 }
 </style>
 </head>
@@ -147,6 +155,14 @@ footer .wrap { display: flex; justify-content: space-between; gap: 16px; flex-wr
     </div>
     <a class="btn btn-main" href="#download">Bald verfügbar</a>
   </nav>
+  <div class="tabs wrap" aria-label="Kategorien">
+    <a href="#fehler">Fehler</a>
+    <a href="#funktionen">Funktionen</a>
+    <a href="#analysierer">Analysierer</a>
+    <a href="#sprachen">Sprachen</a>
+    <a href="#ki">Für KI</a>
+    <a href="#download">Download</a>
+  </div>
 </header>
 
 <main>
@@ -345,6 +361,16 @@ gemeldeten Zeilen und starte syntax-check erneut, bis
   </section>
 </main>
 
+<script>
+// Markiert den Tab der Kategorie, die gerade zu sehen ist
+const tabs = [...document.querySelectorAll('.tabs a')];
+const io = new IntersectionObserver(es => es.forEach(e => {
+  if (!e.isIntersecting) return;
+  tabs.forEach(a => a.classList.toggle('on', a.hash === '#' + e.target.id));
+  tabs.find(a => a.classList.contains('on'))?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+}), { rootMargin: '-45% 0px -50% 0px' });
+tabs.forEach(a => io.observe(document.querySelector(a.hash)));
+</script>
 <footer>
   <div class="wrap">
     <span>© 2026 Syntax</span>
