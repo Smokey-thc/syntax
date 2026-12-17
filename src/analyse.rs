@@ -317,8 +317,15 @@ fn sieht_aus_wie_pfad(t: &str) -> bool {
 /// Eigene Stil-Prüfung, damit Syntax ohne Clippy auskommt: die häufigsten Clippy-Regeln, Zeile für Zeile.
 /// Meldungen auf Englisch wie bei Clippy, `deutsch()` übersetzt sie.
 // shortcut: reine Text-Muster ohne Typwissen, darum nur eindeutige Fälle; für mehr Regeln Clippy zuschalten
+/// Steht ein Ausdruck nach diesem Text für sich? Davor nur Anfang, Klammer, Komma, `=`, `&&`, Closure-Kopf `|x|` …
+/// sonst bindet z. B. `a + b == None` oder `y | x.len() == 0` anders.
+fn steht_frei(v: &str) -> bool {
+    static CLOSURE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\|[^|]*\|$").unwrap());
+    let ok = ["(", ",", "=", "{", ";", "&&", "||", "=>", "if", "while", "return", "assert!("];
+    (v.is_empty() || ok.iter().any(|e| v.ends_with(e)) || CLOSURE.is_match(v)) && !v.ends_with("else")
+}
+
 pub fn stil(path: &str, text: &str) -> Vec<crate::backend::Problem> {
-    use crate::backend::{Edit, Fix, Problem};
     static RETURN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(\s*)return (.+);\s*$").unwrap());
     static GET: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\.get\([^()]*\)$").unwrap());
     static PTR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r":\s*&(String|Vec<([^<>]+)>|Box<([^<>]+)>)").unwrap());
@@ -328,9 +335,18 @@ pub fn stil(path: &str, text: &str) -> Vec<crate::backend::Problem> {
     let indent = |l: &str| l.len() - l.trim_start().len();
     let mut out = Vec::new();
     let mut anfang = 0; // Byte, an dem die Zeile im ganzen Text beginnt
-    // Blöcke, in denen nicht gemeldet wird: (Klammertiefe davor, true = `#[allow(clippy::…)]`, false = Trait/`impl … for`)
-    let mut bloecke: Vec<(usize, bool)> = Vec::new();
-    let (mut tiefe, mut warte_allow, mut warte_trait) = (0usize, false, false);
+    // Besondere Blöcke: (Klammertiefe davor, Art) mit Art ALLOW = `#[allow(clippy::…)]`, TRAIT = Trait oder `impl … for`,
+    // IMPL = anderes `impl`, KONST = `const fn`
+    const ALLOW: usize = 0;
+    const TRAIT: usize = 1;
+    const IMPL: usize = 2;
+    const KONST: usize = 3;
+    static FN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\bfn (\w+)").unwrap());
+    let mut aktuelle_fn = String::new();
+    let mut bloecke: Vec<(usize, usize)> = Vec::new();
+    // je Zeile: Code ohne Kommentar, derselbe Code mit Leerzeichen statt String-Inhalt, stumm?
+    let mut zeilen: Vec<(&str, String, bool)> = Vec::new();
+    let (mut tiefe, mut warte) = (0usize, [false; 4]);
     for (n, line) in lines.iter().enumerate() {
         let art = &art[anfang..anfang + line.len()];
         anfang += line.len() + 1;
@@ -345,49 +361,47 @@ pub fn stil(path: &str, text: &str) -> Vec<crate::backend::Problem> {
         let allow = t.starts_with("#[allow(") && t.contains("clippy::");
         // Makro-Code (`$x` in macro_rules!, `#x` in quote!) ist kein echtes Rust
         let makro = code.char_indices().any(|(i, c)| !im_text(i) && (c == '$' || c == '#' && code[i + 1..].starts_with(|d: char| d.is_alphanumeric() || d == '(' || d == '{')));
-        let stumm = makro || warte_allow || allow || bloecke.iter().any(|b| b.1);
-        let im_trait = bloecke.iter().any(|b| !b.1);
-        if t.starts_with("#![allow(") && t.contains("clippy::") {
-            bloecke.push((tiefe, true));
+        let in_block = |art: usize| bloecke.iter().any(|b| b.1 == art);
+        let stumm = makro || warte[ALLOW] || allow || in_block(ALLOW);
+        let im_trait = in_block(TRAIT);
+        let im_impl = im_trait || in_block(IMPL);
+        // in `const fn` und `const X = …` gehen nur const-Methoden, `(a..b).contains()` ist keine
+        let im_const = in_block(KONST) || t.starts_with("const ") || t.starts_with("static ") || t.starts_with("pub const ");
+        if let Some(c) = FN.captures(code) {
+            aktuelle_fn = c[1].to_owned();
         }
-        warte_allow |= allow;
-        let kopf = t.trim_start_matches("pub ").trim_start_matches("unsafe ");
-        warte_trait |= kopf.starts_with("trait ") || kopf.starts_with("impl") && t.contains(" for ");
+        if t.starts_with("#![allow(") && t.contains("clippy::") {
+            bloecke.push((tiefe, ALLOW));
+        }
+        warte[ALLOW] |= allow;
+        let kopf = t.trim_start_matches("pub(crate) ").trim_start_matches("pub ").trim_start_matches("unsafe ");
+        let ist_impl = kopf.starts_with("impl ") || kopf.starts_with("impl<");
+        warte[TRAIT] |= kopf.starts_with("trait ") || ist_impl && t.contains(" for ");
+        warte[IMPL] |= ist_impl;
+        warte[KONST] |= t.contains("const fn ");
         if nach > tiefe {
-            if warte_allow {
-                bloecke.push((tiefe, true));
-            }
-            if warte_trait {
-                bloecke.push((tiefe, false));
+            for (art, w) in warte.iter().enumerate() {
+                if *w {
+                    bloecke.push((tiefe, art));
+                }
             }
         }
         if nach > tiefe || !t.is_empty() && !t.starts_with("#[") && !t.starts_with("impl") && !t.starts_with("where") && (t.ends_with(';') || t.ends_with('}')) {
-            (warte_allow, warte_trait) = (false, false);
+            warte = [false; 4];
         }
-        bloecke.retain(|b| nach > b.0 || b.0 == 0 && nach == 0 && t.starts_with("#!"));
+        bloecke.retain(|b| nach > b.0 || b.0 == 0 && nach == 0 && b.1 == ALLOW && t.starts_with("#!"));
         tiefe = nach;
+        zeilen.push((code, code.char_indices().map(|(i, c)| if im_text(i) { ' ' } else { c }).collect(), stumm));
         if stumm {
             continue;
         }
         // Steht der Treffer für sich? Davor nur Anfang, Klammer, Komma, `=`, `&&` … sonst bindet z. B. `a + b == None` anders
         let frei = |b: usize| {
             let v = line[..b].trim_end();
-            let ok = ["(", ",", "=", "{", ";", "&&", "||", "|", "=>", "if", "while", "return", "assert!("];
-            (v.is_empty() || ok.iter().any(|e| v.ends_with(e))) && !v.ends_with("else")
+            steht_frei(v)
         };
-        let mut add = |a: usize, b: usize, msg: &str, help: String, neu: String, sure: bool| {
-            let (a, b) = (ch(a), ch(b));
-            let edit = Edit { path: path.to_owned(), line: n, col: a, end_line: n, end_col: b, text: neu };
-            out.push(Problem {
-                path: path.to_owned(),
-                line: n,
-                end: n,
-                cols: a..b,
-                msg: msg.to_owned(),
-                help: vec![help.clone()],
-                is_error: false,
-                fixes: vec![Fix { label: help, sure, edits: vec![edit] }],
-            });
+        let mut add = |a: usize, b: usize, msg: &str, help: String, neu: Option<String>, sure: bool| {
+            out.push(meldung(path, (n, ch(a)), (n, ch(b)), msg, help, neu.map(|t| (t, sure))));
         };
         for r in REGELN.iter() {
             for c in r.re.captures_iter(code) {
@@ -410,6 +424,19 @@ pub fn stil(path: &str, text: &str) -> Vec<crate::backend::Problem> {
                 if [".cloned()", ".copied()"].contains(&r.neu) && !(davor.ends_with(".iter()") || davor.ends_with(".first()") || davor.ends_with(".last()") || davor.ends_with(".peek()") || GET.is_match(davor)) {
                     continue;
                 }
+                // `e`: dahinter darf nichts mehr binden, sonst wird aus `x >= a + 1 * 2` Unsinn
+                let t = rest.trim_start();
+                if r.merk.contains('e') && !(t.is_empty() || [")", "{", ";", "&&", "||", ",", "}", "=>", "]"].iter().any(|e| t.starts_with(e))) {
+                    continue;
+                }
+                // `'static` an Konstanten in Traits und `impl` ist nötig; `contains()` geht nicht in `const`
+                if r.en.starts_with("constants have") && im_impl || r.en.starts_with("manual `Range") && im_const {
+                    continue;
+                }
+                // Ersatz ruft die Funktion auf, in der man gerade steht (`or_default` in `fn or_default`): Endlos-Rekursion
+                if !aktuelle_fn.is_empty() && r.neu.contains(&format!(".{aktuelle_fn}(")) {
+                    continue;
+                }
                 let unsicher = r.merk.contains('?') || ausdruck.is_some_and(|a| a.contains('('));
                 if let Some((x, y)) = r.merk.split_once('=').and_then(|(_, g)| Some((g[..1].parse::<usize>().ok()?, g[1..2].parse::<usize>().ok()?))) {
                     if c.get(x).map(|m| m.as_str()) != c.get(y).map(|m| m.as_str()) {
@@ -418,8 +445,12 @@ pub fn stil(path: &str, text: &str) -> Vec<crate::backend::Problem> {
                 }
                 let mut neu = String::new();
                 c.expand(r.neu, &mut neu);
+                if r.merk.contains('k') {
+                    add(m.start(), m.end(), r.en, String::new(), None, false); // nur Hinweis, kein Ersatz
+                    continue;
+                }
                 let help = if neu.is_empty() { format!("remove this: `{}`", m.as_str()) } else { format!("try: `{}`", neu.trim()) };
-                add(m.start(), m.end(), r.en, help, neu, !unsicher);
+                add(m.start(), m.end(), r.en, help, Some(neu), !unsicher);
             }
         }
         // in Traits und `impl … for` ist die Signatur vorgegeben
@@ -439,7 +470,7 @@ pub fn stil(path: &str, text: &str) -> Vec<crate::backend::Problem> {
                 } else {
                     format!("writing `{alt}` instead of `{neu}` involves a new object where a slice will do")
                 };
-                add(m.start() - 1, m.end(), &msg, format!("change this to: `{neu}`"), neu, false);
+                add(m.start() - 1, m.end(), &msg, format!("change this to: `{neu}`"), Some(neu), false);
             }
         }
         // `return x;` als letzte Zeile einer Funktion
@@ -450,11 +481,121 @@ pub fn stil(path: &str, text: &str) -> Vec<crate::backend::Problem> {
             let auf = zu.and_then(|z| lines[..n].iter().rev().find(|l| !l.trim().is_empty() && indent(l) == z));
             if auf.is_some_and(|l| l.contains("fn ") && l.trim_end().ends_with('{')) {
                 let expr = c[2].to_owned();
-                add(i, code.trim_end().len(), "needless `return` statement", format!("remove `return`: `{expr}`"), expr, true);
+                add(i, code.trim_end().len(), "needless `return` statement", format!("remove `return`: `{expr}`"), Some(expr), true);
             }
         }
     }
+    mehrzeilig(path, &zeilen, &mut out);
     out
+}
+
+/// Eine Stil-Meldung, mit Ersatz (Text, sicher?) oder nur als Hinweis. Spalten in Zeichen.
+fn meldung(path: &str, von: (usize, usize), bis: (usize, usize), msg: &str, help: String, fix: Option<(String, bool)>) -> crate::backend::Problem {
+    use crate::backend::{Edit, Fix, Problem};
+    let edit = |text| Edit { path: path.to_owned(), line: von.0, col: von.1, end_line: bis.0, end_col: bis.1, text };
+    Problem {
+        path: path.to_owned(),
+        line: von.0,
+        end: bis.0,
+        cols: von.1..if bis.0 > von.0 { usize::MAX } else { bis.1.max(von.1 + 1) },
+        msg: msg.to_owned(),
+        help: if help.is_empty() { Vec::new() } else { vec![help.clone()] },
+        is_error: false,
+        fixes: fix.map(|(t, sure)| Fix { label: help, sure, edits: vec![edit(t)] }).into_iter().collect(),
+    }
+}
+
+/// Regeln über mehrere Zeilen. Geht von rustfmt-Form aus (eine Anweisung pro Zeile, Blöcke eingerückt);
+/// alles andere wird einfach nicht erkannt.
+fn mehrzeilig(path: &str, zeilen: &[(&str, String, bool)], out: &mut Vec<crate::backend::Problem>) {
+    static LET: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(\s*)let (?:mut )?(\w+) = (.+);\s*$").unwrap());
+    static IF: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(.*?)\bif ([^{]+) \{\s*$").unwrap());
+    static WHILE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(\s*)while let Some\((\w+)\) = ([A-Za-z_][\w.]*)\.next\(\) \{\s*$").unwrap());
+    static NUR: LazyLock<Regex> = LazyLock::new(|| Regex::new(&format!("^{AUSDRUCK}$")).unwrap());
+    let tr = |j: usize| zeilen[j].1.trim();
+    let weiter = |n: usize| (n + 1..zeilen.len()).find(|&j| !tr(j).is_empty());
+    let ein = |j: usize| zeilen[j].1.len() - zeilen[j].1.trim_start().len();
+    let breite = |j: usize| zeilen[j].0.trim_end().chars().count();
+    // Zeile, in der der Block aus Zeile n wieder zu ist
+    let ende = |n: usize| {
+        let mut d = 0i64;
+        (n..zeilen.len()).find(|&j| {
+            d += zeilen[j].1.matches('{').count() as i64 - zeilen[j].1.matches('}').count() as i64;
+            d <= 0
+        })
+    };
+    for (n, (code, maske, stumm)) in zeilen.iter().enumerate() {
+        let (code, maske, stumm) = (*code, maske.as_str(), *stumm);
+        let t = tr(n);
+        if stumm || t.is_empty() {
+            continue;
+        }
+        let a = weiter(n);
+        let b = a.and_then(weiter);
+        // let x = …;  x  }
+        if let (Some(c), Some(a), Some(b)) = (LET.captures(code), a, b) {
+            let attribut = (0..n).rev().find(|&j| !tr(j).is_empty()).is_some_and(|j| tr(j).starts_with("#["));
+            if maske.matches(';').count() == 1 && !maske.contains(" else ") && !attribut && tr(a) == &c[2] && tr(b).starts_with('}') {
+                let expr = c[3].to_owned();
+                out.push(meldung(path, (n, c[1].len()), (a, breite(a)), "returning the result of a `let` binding from a block", format!("return the expression directly: `{expr}`"), Some((expr, false))));
+            }
+        }
+        // if c {  true  } else {  false  }
+        if let (Some(c), Some(a), Some(b)) = (IF.captures(maske), a, b) {
+            let (d, e) = (weiter(b), weiter(b).and_then(weiter));
+            let wahr = tr(a) == "true";
+            if (wahr || tr(a) == "false") && tr(b) == "} else {" && d.is_some_and(|d| tr(d) == if wahr { "false" } else { "true" }) && e.is_some_and(|e| tr(e).starts_with('}')) && steht_frei(c[1].trim_end()) && !c[2].contains("let ") {
+                let von = c[1].chars().count();
+                let bed: String = code.chars().skip(von + 3).take(c[2].chars().count()).collect();
+                let neu = if wahr { bed } else if NUR.is_match(&bed) { format!("!{bed}") } else { format!("!({bed})") };
+                let e = e.unwrap_or(n);
+                out.push(meldung(path, (n, von), (e, ein(e) + 1), "this if-then-else expression returns a bool literal", format!("you can reduce it to: `{neu}`"), Some((neu, true))));
+            }
+        }
+        // while let Some(x) = iter.next() { … } ohne `iter` im Rumpf: geht als for-Schleife
+        if let (Some(c), Some(j)) = (WHILE.captures(maske), ende(n)) {
+            let name = &c[3];
+            let im_rumpf = (n + 1..j).any(|x| zeilen[x].1.split(|z: char| !z.is_alphanumeric() && z != '_' && z != '.').any(|w| w == name || w.starts_with(&format!("{name}."))));
+            // nur wenn sichtbar ist, dass es ein Iterator ist: `let mut it = v.iter();` kurz davor
+            let quellen = [".iter()", ".iter_mut()", ".into_iter()", ".chars()", ".char_indices()", ".bytes()", ".lines()", ".split", ".enumerate()", ".peekable()"];
+            let iterator = (n.saturating_sub(30)..n).any(|x| zeilen[x].0.contains(&format!("let mut {name} = ")) && quellen.iter().any(|q| zeilen[x].0.contains(q)));
+            if !im_rumpf && iterator {
+                let von = c[1].chars().count();
+                let neu = format!("for {} in {name}.by_ref() {{", &c[2]);
+                out.push(meldung(path, (n, von), (n, breite(n)), "this loop could be written as a `for` loop", format!("try: `{neu}`"), Some((neu, false))));
+            }
+        }
+        // } else {  if … { … }  }
+        if t == "} else {" {
+            // direkt die nächste Zeile; steht ein Kommentar dazwischen, lässt Clippy es auch so
+            if let Some(a) = a.filter(|&a| a == n + 1 && tr(a).starts_with("if ") && tr(a).ends_with('{')) {
+                if let Some(k) = ende(a).and_then(weiter).filter(|&k| tr(k) == "}") {
+                    out.push(meldung(path, (n, ein(n)), (k, breite(k)), "this `else { if .. }` block can be collapsed", String::new(), None));
+                }
+            }
+        }
+        // if a {  if b { … }  }  (ohne else)
+        if t.starts_with("if ") && t.ends_with('{') && !t.contains("let ") {
+            if let Some(a) = a.filter(|&a| a == n + 1 && tr(a).starts_with("if ") && tr(a).ends_with('{') && !tr(a).contains("let ")) {
+                if let Some(j) = ende(a).filter(|&j| (a + 1..=j).filter(|&x| !tr(x).is_empty() && ein(x) == ein(a)).all(|x| x == j && tr(x) == "}")) {
+                    if let Some(k) = weiter(j).filter(|&k| tr(k) == "}" && ein(k) == ein(n)) {
+                        out.push(meldung(path, (n, ein(n)), (k, breite(k)), "this `if` statement can be collapsed", String::new(), None));
+                    }
+                }
+            }
+        }
+        // match mit einem echten Fall und `_ => {}`
+        if t.starts_with("match ") && t.ends_with(" {") {
+            if let (Some(a), Some(j)) = (a, ende(n)) {
+                let arme: Vec<&str> = (a..j).filter(|&x| ein(x) == ein(a) && tr(x).contains("=>")).map(tr).collect();
+                let leer = ["_ => {}", "_ => {},", "_ => ()", "_ => (),", "None => {}", "None => {},", "None => ()", "None => (),"];
+                let attribut = (a..j).any(|x| ein(x) == ein(a) && tr(x).starts_with("#["));
+                if arme.len() == 2 && !attribut && arme.iter().any(|x| leer.contains(x)) && !arme.iter().any(|x| x.contains(" if ")) {
+                    out.push(meldung(path, (n, ein(n)), (j, breite(j)), "you seem to be trying to use `match` for destructuring a single pattern. Consider using `if let`", String::new(), None));
+                }
+            }
+        }
+    }
 }
 
 /// Eine Stil-Regel: Muster, Meldung wie bei Clippy, deutsch, Ersatz, Merkmale.
@@ -495,7 +636,7 @@ const REGELN_ROH: &[(&str, &str, &str, &str, &str)] = &[
     (r"\b(if|while) let None = ([A-Za-z_][^{]*?)\s*\{\s*$", "redundant pattern matching, consider using `is_none()`", "Kürzer: `.is_none()` statt `let None =`", "$1 $2.is_none() {", ""),
     (r"\b(if|while) let Ok\(_\) = ([A-Za-z_][^{]*?)\s*\{\s*$", "redundant pattern matching, consider using `is_ok()`", "Kürzer: `.is_ok()` statt `let Ok(_) =`", "$1 $2.is_ok() {", ""),
     (r"\b(if|while) let Err\(_\) = ([A-Za-z_][^{]*?)\s*\{\s*$", "redundant pattern matching, consider using `is_err()`", "Kürzer: `.is_err()` statt `let Err(_) =`", "$1 $2.is_err() {", ""),
-    (r"\.unwrap_or\((?:Vec::new\(\)|String::new\(\)|Default::default\(\))\)", "use of `unwrap_or` to construct default value", "Kürzer: `.unwrap_or_default()`", ".unwrap_or_default()", ""),
+    (r"\.unwrap_or\((?:Vec::new\(\)|String::new\(\)|Default::default\(\)|vec!\[\])\)", "use of `unwrap_or` to construct default value", "Kürzer: `.unwrap_or_default()`", ".unwrap_or_default()", ""),
     (r"\.unwrap_or_else\((?:Vec::new|String::new|Default::default)\)", "use of `unwrap_or_else` to construct default value", "Kürzer: `.unwrap_or_default()`", ".unwrap_or_default()", ""),
     (r"\.ok\(\)\.expect\(", "called `ok().expect()` on a `Result` value", "`.ok()` vor `.expect(…)` ist unnötig", ".expect(", "?"),
     // Iteratoren
@@ -528,7 +669,30 @@ const REGELN_ROH: &[(&str, &str, &str, &str, &str)] = &[
     // mit Zahl rechts sicher; mit Variable rechts nur Hinweis, eigene Typen haben oft `-` aber kein `-=`
     (r"^(\s*)([A-Za-z_][\w.]*) = ([A-Za-z_][\w.]*) ([-+*/%]) (\d[\w.]*);", "manual implementation of an assign operation", "Kürzer: `x += …` statt `x = x + …`", "$1$2 $4= $5;", "=23"),
     (r"^(\s*)([A-Za-z_][\w.]*) = ([A-Za-z_][\w.]*) ([-+*/%]) ([A-Za-z_][\w.]*);", "manual implementation of an assign operation", "Kürzer: `x += …` statt `x = x + …`", "$1$2 $4= $5;", "=23?"),
+    (r"\b(?:std::)?mem::replace\(&mut ([A-Za-z_][\w.]*),\s*None\)", "replacing an `Option` with `None`", "Kürzer: `.take()`", "$1.take()", ""),
     (r"\b(?:std::)?mem::replace\((&mut [^,()]+),\s*(?:Default::default\(\)|Vec::new\(\)|String::new\(\))\)", "replacing a value of type `T` with `T::default()` is better expressed using `std::mem::take`", "Kürzer: `std::mem::take(…)`", "std::mem::take($1)", ""),
+    (r"\b([a-z_]\w*): ([a-z_]\w*)(\s*[,}])", "redundant field names in struct initialization", "Feld und Variable heißen gleich: statt `x: x` reicht `x`", "$1$3", "!=12"),
+    (r"\b(const|static)( mut)? ([A-Z_][A-Z0-9_]*): &'static ", "constants have by default a `'static` lifetime", "`'static` ist bei `const` und `static` automatisch und kann weg", "$1$2 $3: &", ""),
+    (r"\.or_insert\((?:Vec::new\(\)|String::new\(\)|Default::default\(\)|vec!\[\])\)|\.or_insert_with\((?:Vec::new|String::new|Default::default)\)", "use of `or_insert_with` to construct default value", "Kürzer: `.or_default()`", ".or_default()", ""),
+    (r"@ >= ([\w.]+) && @ < ([\w.]+)", "manual `Range::contains` implementation", "Kürzer: `(von..bis).contains(&x)`", "($2..$4).contains(&$1)", "!e=13"),
+    (r"@ >= ([\w.]+) && @ <= ([\w.]+)", "manual `RangeInclusive::contains` implementation", "Kürzer: `(von..=bis).contains(&x)`", "($2..=$4).contains(&$1)", "!e=13"),
+    (r"\b(debug_)?assert_eq!\(([^;]+), true\);", "used `assert_eq!` with a literal bool", "`assert_eq!(x, true)` ist einfach `assert!(x)`", "${1}assert!($2);", ""),
+    (r"\b(debug_)?assert_eq!\(([^;]+), false\);", "used `assert_eq!` with a literal bool", "`assert_eq!(x, true)` ist einfach `assert!(x)`", "${1}assert!(!($2));", ""),
+    (r#"\bwriteln!\(([^,()]+), ""\)"#, "empty string literal in `writeln!`", "`writeln!(f, \"\")` geht kürzer: `writeln!(f)`", "writeln!($1)", ""),
+    (r"\.is_digit\(10\)", "use of `char::is_digit` with literal radix of 10", "Kürzer: `.is_ascii_digit()`", ".is_ascii_digit()", ""),
+    (r"\.is_digit\(16\)", "use of `char::is_digit` with literal radix of 16", "Kürzer: `.is_ascii_hexdigit()`", ".is_ascii_hexdigit()", ""),
+    (r"\.as_ref\(\)\.map\(\|(\w+)\| (\w+)\.as_str\(\)\)", "called `.as_ref().map(|x| x.as_str())` on an `Option` value", "Kürzer: `.as_deref()`", ".as_deref()", "=12"),
+    (r"\.as_ref\(\)\.map\(String::as_str\)", "called `.as_ref().map(String::as_str)` on an `Option` value", "Kürzer: `.as_deref()`", ".as_deref()", ""),
+    (r"\.filter_map\(\|(\w+)\| (\w+)\)", "use of `filter_map` with an identity function", "`.filter_map(|x| x)` ist einfach `.flatten()`", ".flatten()", "=12"),
+    (r"\.flat_map\(\|(\w+)\| (\w+)\)", "use of `flat_map` with an identity function", "`.flat_map(|x| x)` ist einfach `.flatten()`", ".flatten()", "=12"),
+    (r"!\(@ == ([\w.]+)\)", "this boolean expression can be simplified", "Kürzer: `a != b` statt `!(a == b)`", "$1 != $2", "!e"),
+    (r"!\(@ != ([\w.]+)\)", "this boolean expression can be simplified", "Kürzer: `a == b` statt `!(a != b)`", "$1 == $2", "!e"),
+    (r"@ (==|!=) @", "equal expressions as operands to a comparison", "Beide Seiten sind gleich, das Ergebnis steht immer fest. Tippfehler? (Für NaN gibt es `.is_nan()`)", "", "!ek=13"),
+    (r"\.expect\(&?format!\(", "function call inside of `expect`", "`format!` in `.expect(…)` läuft auch, wenn alles klappt: besser `.unwrap_or_else(|| panic!(…))`", "", "k"),
+    // nur Hinweis: ohne Typ unklar
+    (r"\.iter\(\)\.any\(\|&?(\w+)\| \*?(\w+) == &?([A-Za-z_][\w.]*)\)", "using `contains()` instead of `iter().any()` is more efficient", "Kürzer: `.contains(&…)`", ".contains(&$3)", "=12?"),
+    (r"\.map_or\(false, ", "this `map_or` can be simplified", "Kürzer: `.is_some_and(…)` (bei Result: `.is_ok_and(…)`)", ".is_some_and(", "?"),
+    (r"\.(map|map_err|and_then|filter_map|ok_or_else|unwrap_or_else)\(\|(\w+)\| ([A-Z][\w:]*|\w+::[\w:]+)\((\w+)\)\)", "redundant closure", "Kürzer: Funktion direkt übergeben, ohne `|x| f(x)`", ".$1($3)", "=24?"),
 ];
 
 static REGELN: LazyLock<Vec<Regel>> = LazyLock::new(|| {
@@ -672,6 +836,12 @@ pub fn deutsch(msg: &str) -> Option<String> {
             (r"^`(.+)` doesn't implement `std::fmt::Display`$", "`$1` kann man nicht mit `{}` ausgeben. `{:?}` nehmen oder `Display` einbauen"),
             (r"^`(.+)` doesn't implement `Debug`$", "`$1` kann man nicht mit `{:?}` ausgeben. `#[derive(Debug)]` drüber schreiben"),
             (r"^missing lifetime specifier$", "Hier fehlt eine Lebenszeit, z. B. `<'a>` an der Funktion und `&'a` am Rückgabewert"),
+            (r"^returning the result of a `let` binding from a block$", "`let x = …; x` geht kürzer: gleich den Ausdruck zurückgeben"),
+            (r"^return the expression directly: `(.+)`$", "direkt zurückgeben: `$1`"),
+            (r"^you can reduce it to: `(.+)`$", "einfach: `$1`"),
+            (r"^this `else \{ if \.\. \}` block can be collapsed$", "`else { if … }` geht kürzer als `else if …`"),
+            (r"^this `if` statement can be collapsed$", "Zwei `if` ineinander: mit `&&` zu einem zusammenfassen"),
+            (r"^you seem to be trying to use `match` for destructuring a single pattern. Consider using `if let`$", "`match` mit nur einem echten Fall: `if let` ist kürzer"),
             (r"^provide the arguments?: `(.+)`$", "Wert ergänzen: `$1`"),
             (r"^ensure that all possible cases are being handled by adding a match arm with a wildcard pattern(.*)$", "fehlenden Fall ergänzen oder `_ => …` anhängen"),
             (r"^no field `(.+)` on type `(.+)`$", "`$2` hat kein Feld `$1`"),
@@ -793,8 +963,127 @@ mod tests {
     /// Wendet alle sicheren Korrekturen einer Zeile an.
     fn korrigiert(zeile: &str) -> String {
         let p = stil("a.rs", zeile);
-        let e: Vec<_> = p.iter().filter(|p| p.fixes[0].sure).map(|p| &p.fixes[0].edits[0]).collect();
+        let e: Vec<_> = p.iter().filter_map(|p| p.fixes.first().filter(|f| f.sure)).map(|f| &f.edits[0]).collect();
         crate::backend::apply_edits(zeile, &e)
+    }
+
+    #[test]
+    fn neue_regeln() {
+        let faelle = [
+            ("let p = P { x: x, y: 2 };", "let p = P { x, y: 2 };"),
+            ("let p = P { a: a, b: b };", "let p = P { a, b };"),
+            ("const NAME: &'static str = \"x\";", "const NAME: &str = \"x\";"),
+            ("static mut L: &'static [u8] = &[];", "static mut L: &[u8] = &[];"),
+            ("m.entry(k).or_insert(Vec::new()).push(1);", "m.entry(k).or_default().push(1);"),
+            ("m.entry(k).or_insert_with(String::new);", "m.entry(k).or_default();"),
+            ("let x = o.unwrap_or(vec![]);", "let x = o.unwrap_or_default();"),
+            ("if x >= 1 && x < 5 {", "if (1..5).contains(&x) {"),
+            ("let ok = c >= b'a' && c <= b'z';", "let ok = c >= b'a' && c <= b'z';"), // b'a' ist kein [\w.]+, bleibt
+            ("let ok = n >= lo && n <= hi;", "let ok = (lo..=hi).contains(&n);"),
+            ("    assert_eq!(a.is_ok(), true);", "    assert!(a.is_ok());"),
+            ("    assert_eq!(f(1, true), false);", "    assert!(!(f(1, true)));"),
+            ("writeln!(f, \"\")?;", "writeln!(f)?;"),
+            ("if c.is_digit(10) {", "if c.is_ascii_digit() {"),
+            ("let n = name.as_ref().map(|s| s.as_str());", "let n = name.as_deref();"),
+            ("let a = old.take(); let b = std::mem::replace(&mut self.x, None);", "let a = old.take(); let b = self.x.take();"),
+            ("let v: Vec<_> = it.filter_map(|x| x).collect();", "let v: Vec<_> = it.flatten().collect();"),
+            ("if !(a == b) {", "if a != b {"),
+        ];
+        for (alt, neu) in faelle {
+            assert_eq!(korrigiert(alt), neu, "{alt}");
+        }
+        // Fallen: hier darf nichts passieren
+        for bleibt in [
+            "fn f(x: u8, y: Y) {}",                         // Typen, keine Felder
+            "let p = P { x: y, y: x };",                    // vertauscht, nicht gleich
+            "let s: &'static str = \"x\";",                 // let, kein const
+            "if x >= 1 && y < 5 {",                         // zwei Variablen
+            "if x >= 1 && x < 5 * 2 {",                     // `* 2` bindet stärker
+            "let z = a + x >= 1 && x < 5;",                 // `a + x` ist der Wert, nicht x
+            "assert_eq!(x, true, \"Nachricht\");",          // mit Nachricht
+            "if !(a == b) + 1 {",
+            "let n = m.as_ref().map(|s| t.as_str());",
+            "let y = x == x + 1;",                          // keine gleichen Seiten
+            "let g = flag | v.len() == 0;",                 // `|` bindet stärker als `==`
+        ] {
+            assert_eq!(korrigiert(bleibt), bleibt, "darf nicht geändert werden");
+        }
+        assert!(stil("a.rs", "let g = flag | v.len() == 0;").is_empty());
+        // Fehlalarme aus dem eigenen Code: Iterator im Rumpf benutzt, Closure wegen &&str nötig
+        assert!(stil("a.rs", "while let Some(c) = chars.next() {\n    if c == '\\\\' {\n        chars.next();\n    }\n}").is_empty());
+        assert!(stil("a.rs", "let zu = next.map(|l| indent(l));").is_empty());
+        // Fehlalarme aus dem Korpus: Trait-Konstanten, const fn, Rekursion
+        for still in [
+            "trait T {\n    const S: &'static str;\n}",
+            "impl X {\n    const S: &'static str = \"y\";\n}",
+            "const fn f(u: u16) -> bool {\n    u >= 0xD800 && u <= 0xDFFF\n}",
+            "pub const fn g(x: u8, a: u8, b: u8) -> bool {\n    x >= a && x < b\n}",
+            "const OK: bool = X >= 1 && X < 5;",
+            "pub fn or_default(self) -> &'a mut V {\n    self.or_insert_with(Default::default)\n}",
+        ] {
+            assert!(stil("a.rs", still).is_empty(), "{still}: {:?}", stil("a.rs", still).iter().map(|p| &p.msg).collect::<Vec<_>>());
+        }
+        assert_eq!(korrigiert("const S: &'static str = \"y\";\nfn f() -> bool {\n    x >= 1 && x < 5\n}"), "const S: &str = \"y\";\nfn f() -> bool {\n    (1..5).contains(&x)\n}");
+        assert_eq!(korrigiert("let k = v.iter().filter(|x| x.len() == 0);"), "let k = v.iter().filter(|x| x.is_empty());");
+        // nur Hinweis, ohne Ersatz
+        for hinweis in ["if a.b == a.b {", "let f = x.expect(&format!(\"{}\", y));"] {
+            let p = stil("a.rs", hinweis);
+            assert!(p.len() == 1 && p[0].fixes.is_empty(), "{hinweis}: {:?}", p.iter().map(|p| &p.msg).collect::<Vec<_>>());
+        }
+        // Hinweis mit unsicherem Ersatz
+        assert!(stil("a.rs", "while let Some(x) = cursor.next() {\n    f(x);\n}").is_empty()); // eigener Typ mit next()
+        for unsicher in ["let mut it = v.iter();\nwhile let Some(x) = it.next() {\n    f(x);\n}", "let d = v.iter().any(|x| *x == y);", "let b = o.map_or(false, |x| x > 1);", "let e = r.map_err(|e| Fehler::from(e));"] {
+            let p = stil("a.rs", unsicher);
+            assert_eq!((p.len(), p[0].fixes[0].sure), (1, false), "{unsicher}");
+        }
+    }
+
+    /// Wendet alle sicheren Ersatz-Stellen auf einen mehrzeiligen Text an.
+    fn mehr(text: &str) -> (Vec<String>, String) {
+        let p = stil("a.rs", text);
+        let e: Vec<_> = p.iter().filter_map(|p| p.fixes.first().filter(|f| f.sure)).map(|f| &f.edits[0]).collect();
+        (p.iter().map(|p| p.msg.clone()).collect(), crate::backend::apply_edits(text, &e))
+    }
+
+    #[test]
+    fn mehrzeilige_regeln() {
+        // if … { true } else { false } über fünf Zeilen
+        let (m, neu) = mehr("fn f(a: u8) -> bool {\n    let x = if a > 2 {\n        true\n    } else {\n        false\n    };\n    x\n}");
+        assert_eq!(m, ["this if-then-else expression returns a bool literal"]); // `let x = if` über mehrere Zeilen kennt die let-Regel nicht
+        assert_eq!(neu, "fn f(a: u8) -> bool {\n    let x = a > 2;\n    x\n}");
+        let (_, neu) = mehr("fn f(a: u8) -> bool {\n    if a > 2 {\n        false\n    } else {\n        true\n    }\n}");
+        assert_eq!(neu, "fn f(a: u8) -> bool {\n    !(a > 2)\n}");
+        // let x = …; x
+        let p = stil("a.rs", "fn f() -> u8 {\n    let x = 5 + 1;\n    x\n}");
+        assert_eq!((p.len(), p[0].fixes[0].edits[0].text.as_str(), p[0].fixes[0].edits[0].end_line), (1, "5 + 1", 2));
+        // else { if }, if { if }, match mit einem Fall: nur Hinweise
+        for (text, wort) in [
+            ("if a {\n    x();\n} else {\n    if b {\n        y();\n    }\n}", "else { if"),
+            ("if a {\n    if b {\n        y();\n    }\n}", "`if` statement can be collapsed"),
+            ("match o {\n    Some(x) => {\n        y(x);\n    }\n    _ => {}\n}", "single pattern"),
+        ] {
+            let (m, neu) = mehr(text);
+            assert!(m.len() == 1 && m[0].contains(wort) && neu == text, "{text}: {m:?}");
+        }
+        // Fallen
+        for still in [
+            "fn f() -> u8 {\n    let x = 5;\n    y(x);\n    x\n}",                         // x wird noch benutzt
+            "fn f() -> u8 {\n    let x = a; let y = b;\n    x\n}",                          // zwei Anweisungen in einer Zeile
+            "fn f() {\n    let Some(x) = o else { return };\n    x\n}",                     // let-else
+            "fn f() -> u8 {\n    #[cfg(unix)]\n    let x = 5;\n    x\n}",                       // mit Bedingung
+            "fn f() -> String {\n    let v: String = r.parse().unwrap();\n    v\n}",           // Typ wird gebraucht
+            "if a {\n    // weil …\n    if b {\n        y();\n    }\n}",                     // Kommentar dazwischen
+            "match o {\n    #[cfg(x)]\n    Some(x) => a(),\n    _ => {}\n}",                  // cfg-Fall
+            "if a {\n    x();\n} else {\n    if b {\n        y();\n    }\n    z();\n}",   // nach dem if kommt noch was
+            "if a {\n    if b {\n        y();\n    }\n    z();\n}",                       // dito
+            "if a {\n    if b {\n        y();\n    } else {\n        w();\n    }\n}",      // inneres if hat else
+            "if let Some(a) = o {\n    if b {\n        y();\n    }\n}",                    // if let lässt sich vor 2024 nicht verketten
+            "match o {\n    Some(1) => a(),\n    Some(2) => b(),\n    _ => {}\n}",           // drei Fälle
+            "match o {\n    Some(x) if x > 1 => a(),\n    _ => {}\n}",                     // mit Bedingung
+            "} else if a > 2 {\n    true\n} else {\n    false\n}",                          // else if-Kette
+        ] {
+            assert!(stil("a.rs", still).is_empty(), "{still}: {:?}", stil("a.rs", still).iter().map(|p| &p.msg).collect::<Vec<_>>());
+        }
     }
 
     #[test]

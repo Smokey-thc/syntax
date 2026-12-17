@@ -90,7 +90,7 @@ syntax-check erneut, bis "Keine Probleme." kommt.
 
 ## Selbst bauen
 
-Du brauchst nur [Rust](https://rustup.rs). Clippy ist nicht nötig: Syntax prüft über 50 Stil-Regeln selbst, die meisten mit Korrektur per Klick: `.len() == 0` → `.is_empty()`, `== true`, `== None`, `if … { true } else { false }`, `.filter(…).next()` → `.find(…)`, `.map(|x| *x)` → `.copied()`, `x = x + 1` → `x += 1`, `print!("…\n")` → `println!`, unnötiges `return`, `&String`/`&Vec`/`&Box` als Parameter und mehr. Wer Clippy installiert hat, kann es in den Einstellungen zuschalten.
+Du brauchst nur [Rust](https://rustup.rs). Clippy ist nicht nötig: Syntax prüft über 75 Stil-Regeln selbst, auch über mehrere Zeilen, die meisten mit Korrektur per Klick: `.len() == 0` → `.is_empty()`, `== true`, `== None`, `if … { true } else { false }`, `.filter(…).next()` → `.find(…)`, `.map(|x| *x)` → `.copied()`, `x = x + 1` → `x += 1`, `print!("…\n")` → `println!`, unnötiges `return`, `&String`/`&Vec`/`&Box` als Parameter, `P { x: x }` → `P { x }`, `x >= a && x < b` → `(a..b).contains(&x)`, `let x = …; x`, `else { if … }`, `match` mit nur einem Fall und mehr. Code mit `#[allow(clippy::…)]` und Makro-Code bleiben in Ruhe. Wer Clippy installiert hat, kann es in den Einstellungen zuschalten.
 
 ```sh
 git clone https://github.com/Smokey-thc/syntax.git
@@ -119,7 +119,7 @@ Der Analysierer liest seine Datenbank (`methoden.json` und `syntax.json`) aus `D
 - [x] Analysierer mit Wissens-Datenbank, Erklär-Hinweise, Block-Zusammenfassung
 - [x] `syntax-check` für KI-Assistenten, mit `--fix` und `--erklaer datei:zeile`
 - [x] Schlüsselwort-Erklärungen komplett auf Deutsch (`for`, `let`, `fn` …)
-- [x] Eigene Stil-Prüfung mit über 50 Regeln, Clippy ist nicht mehr nötig
+- [x] Eigene Stil-Prüfung mit über 75 Regeln, auch über mehrere Zeilen, Clippy ist nicht mehr nötig
 - [x] `--fix` repariert in mehreren Runden, der Code läuft danach unverändert weiter
 - [x] Beheben per Klick, Neuladen bei Änderungen, Autovervollständigung
 - [x] Einstellungen mit Farbschemas, Schriften, Tastenkürzeln, Sprache und GitHub
@@ -127,7 +127,7 @@ Der Analysierer liest seine Datenbank (`methoden.json` und `syntax.json`) aus `D
 - [x] Quellcode auf GitHub, Lizenz: nutzen ja, verkaufen nein
 
 **Als Nächstes**
-- [ ] Stil-Regeln, die über mehrere Zeilen gehen (z. B. `match` mit nur einem Zweig → `if let`)
+- [ ] Stil-Regeln mit Typwissen (z. B. `.iter().count()` → `.len()` nur, wo es `.len()` wirklich gibt)
 - [ ] Datenbank-Texte schärfen, z. B. `.is_empty()` passend zum Typ statt immer „Vector“
 - [ ] Erklärung beim Drüberfahren mit der Maus
 - [ ] Vorschläge auch mit der Maus auswählen
