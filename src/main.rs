@@ -740,15 +740,16 @@ impl App {
                     self.close(i);
                 }
             }
-            Action::Run => {
-                if !self.has_cargo() {
-                    self.notify(ctx, "Im geöffneten Ordner ist kein Cargo-Projekt");
-                } else if self.save_all(ctx) {
+            Action::Run => match self.cargo_dir() {
+                None => self.notify(ctx, "Im geöffneten Ordner ist kein Cargo-Projekt"),
+                Some(dir) if self.save_all(ctx) => {
                     self.panel = true;
                     self.panel_tab = PanelTab::Terminal;
-                    self.run_terminal("cargo run");
+                    // --manifest-path: läuft auch, wenn der Desktop statt des Projektordners offen ist
+                    self.run_terminal(&format!("cargo run --manifest-path \"{}\"", dir.join("Cargo.toml").display()));
                 }
-            }
+                Some(_) => {}
+            },
             Action::ToggleSidebar => self.sidebar ^= true,
             Action::TogglePanel => self.panel ^= true,
             Action::ToggleMinimap => self.minimap ^= true,
@@ -1081,7 +1082,7 @@ impl App {
             }
             let jetzt = self.problems.iter().filter(|p| p.is_error && p.path == path).count();
             let Some(i) = self.files.iter().position(|f| f.path == path) else { continue };
-            if jetzt > vorher && self.files[i].text == neu {
+            if zuruecknehmen(vorher, jetzt, &self.files[i].text, &neu) {
                 self.files[i].text = alt;
                 if self.save_file(ctx, i) {
                     zurueck += 1;
@@ -1097,10 +1098,6 @@ impl App {
     fn after_save(&mut self) {
         self.refresh_git();
         self.start_check();
-    }
-
-    fn has_cargo(&self) -> bool {
-        self.root.as_ref().is_some_and(|r| r.join("Cargo.toml").exists())
     }
 
     /// Ordner mit der Cargo.toml für die offene Datei: der geöffnete Ordner, ein Ordner darüber
@@ -3304,6 +3301,11 @@ fn link(ui: &mut Ui, icon: &str, label: &str, t: &Theme) -> Response {
     ui.add(egui::Button::new(text).frame(false)).on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
+/// Korrektur zurücknehmen? Nur wenn sie mehr Fehler gemacht hat und die Datei seitdem keiner angefasst hat.
+fn zuruecknehmen(fehler_vorher: usize, fehler_jetzt: usize, text_jetzt: &str, text_nach_korrektur: &str) -> bool {
+    fehler_jetzt > fehler_vorher && text_jetzt == text_nach_korrektur
+}
+
 /// Pfad aus cargo (relativ zur Cargo.toml in `dir`) umrechnen auf relativ zum geöffneten Ordner `root`.
 fn relativ(dir: &Path, root: &Path, pfad: &str) -> String {
     // liegt die Datei außerhalb des geöffneten Ordners, bleibt der Pfad, wie cargo ihn meldet
@@ -3521,6 +3523,14 @@ fn highlight(text: &str, name: &str, font: &FontId, t: &Theme) -> LayoutJob {
 }
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn kaputte_korrektur_zuruecknehmen() {
+        assert!(zuruecknehmen(0, 1, "neu", "neu"), "neuer Fehler: zurück");
+        assert!(!zuruecknehmen(1, 1, "neu", "neu"), "gleich viele Fehler: bleibt");
+        assert!(!zuruecknehmen(2, 0, "neu", "neu"), "weniger Fehler: bleibt");
+        assert!(!zuruecknehmen(0, 1, "von Hand geändert", "neu"), "Nutzer hat weitergetippt: nichts überschreiben");
+    }
+
     #[test]
     fn pfade_von_cargo_zum_geoeffneten_ordner() {
         let p = |dir: &str, root: &str, pfad: &str| relativ(Path::new(dir), Path::new(root), pfad);
