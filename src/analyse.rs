@@ -262,6 +262,105 @@ fn sieht_aus_wie_pfad(t: &str) -> bool {
     t.len() > 2 && (t.contains(":\\") || t.contains(":/") || t.starts_with('/') || t.starts_with("./") || t.contains("Downloads") || endung.iter().any(|e| t.ends_with(e)))
 }
 
+/// Eigene Stil-Prüfung, damit Syntax ohne Clippy auskommt: die häufigsten Clippy-Regeln, Zeile für Zeile.
+/// Meldungen auf Englisch wie bei Clippy, `deutsch()` übersetzt sie.
+// shortcut: reine Text-Muster ohne Typwissen, darum nur eindeutige Fälle; für mehr Regeln Clippy zuschalten
+pub fn stil(path: &str, text: &str) -> Vec<crate::backend::Problem> {
+    use crate::backend::{Edit, Fix, Problem};
+    static LEN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"([A-Za-z_][\w.]*(?:\(\))?)\.len\(\)\s*(==|!=|>)\s*0\b").unwrap());
+    static BOOL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"([A-Za-z_][\w.]*(?:\(\))?)\s*(==|!=)\s*(true|false)\b").unwrap());
+    static FORMAT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"format!\("((?:[^"\\{}]|\\.)*)"\)"#).unwrap());
+    static RETURN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(\s*)return (.+);\s*$").unwrap());
+    static PTR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r":\s*&(String|Vec<([^<>]+)>)").unwrap());
+
+    let lines: Vec<&str> = text.lines().collect();
+    let indent = |l: &str| l.len() - l.trim_start().len();
+    let mut out = Vec::new();
+    for (n, line) in lines.iter().enumerate() {
+        let code = code_teil(line);
+        let ch = |b: usize| line[..b].chars().count();
+        // vor dem Treffer darf nichts stehen, das zum Ausdruck gehört (sonst fehlt beim `!` der Anfang)
+        let frei = |b: usize| !line[..b].ends_with(|c: char| c.is_alphanumeric() || matches!(c, '_' | '.' | ')' | ']' | '!'));
+        let mut add = |a: usize, b: usize, msg: &str, help: String, neu: String, sure: bool| {
+            let (a, b) = (ch(a), ch(b));
+            let edit = Edit { path: path.to_owned(), line: n, col: a, end_line: n, end_col: b, text: neu };
+            out.push(Problem {
+                path: path.to_owned(),
+                line: n,
+                end: n,
+                cols: a..b,
+                msg: msg.to_owned(),
+                help: vec![help.clone()],
+                is_error: false,
+                fixes: vec![Fix { label: help, sure, edits: vec![edit] }],
+            });
+        };
+        for c in LEN.captures_iter(code) {
+            let (m, recv, op) = (c.get(0).unwrap(), &c[1], &c[2]);
+            if op == "==" {
+                let neu = format!("{recv}.is_empty()");
+                add(m.start(), m.end(), "length comparison to zero", format!("try: `{neu}`"), neu, true);
+            } else if frei(m.start()) {
+                let neu = format!("!{recv}.is_empty()");
+                add(m.start(), m.end(), "length comparison to zero", format!("try: `{neu}`"), neu, true);
+            }
+        }
+        for c in BOOL.captures_iter(code) {
+            let (m, x) = (c.get(0).unwrap(), &c[1]);
+            let positiv = (&c[2] == "==") == (&c[3] == "true");
+            if !frei(m.start()) {
+                continue;
+            }
+            let msg = if &c[3] == "true" { "equality checks against true are unnecessary" } else { "equality checks against false can be replaced by a negation" };
+            let neu = if positiv { x.to_owned() } else { format!("!{x}") };
+            add(m.start(), m.end(), msg, format!("try: `{neu}`"), neu, true);
+        }
+        for c in FORMAT.captures_iter(code) {
+            let m = c.get(0).unwrap();
+            let neu = format!("\"{}\".to_string()", &c[1]);
+            add(m.start(), m.end(), "useless use of `format!`", format!("try: `{neu}`"), neu, true);
+        }
+        if line.trim_start().starts_with("fn ") || line.contains(" fn ") {
+            for c in PTR.captures_iter(code) {
+                let m = c.get(1).unwrap();
+                let (alt, neu) = match c.get(2) {
+                    Some(t) => (format!("&Vec<{}>", t.as_str()), format!("&[{}]", t.as_str())),
+                    None => ("&String".to_owned(), "&str".to_owned()),
+                };
+                let msg = format!("writing `{alt}` instead of `{neu}` involves a new object where a slice will do");
+                add(m.start() - 1, m.end(), &msg, format!("change this to: `{neu}`"), neu, false);
+            }
+        }
+        // `return x;` als letzte Zeile einer Funktion
+        if let Some(c) = RETURN.captures(code) {
+            let i = c[1].len();
+            let next = lines[n + 1..].iter().find(|l| !l.trim().is_empty());
+            let zu = next.filter(|l| l.trim() == "}" && indent(l) < i).map(|l| indent(l));
+            let auf = zu.and_then(|z| lines[..n].iter().rev().find(|l| !l.trim().is_empty() && indent(l) == z));
+            if auf.is_some_and(|l| l.contains("fn ") && l.trim_end().ends_with('{')) {
+                let expr = c[2].to_owned();
+                add(i, code.trim_end().len(), "needless `return` statement", format!("remove `return`: `{expr}`"), expr, true);
+            }
+        }
+    }
+    out
+}
+
+/// Zeile ohne Kommentar am Ende; Zeilen mit offenem String (mehrzeilig) werden nicht geprüft.
+fn code_teil(line: &str) -> &str {
+    let mut in_str = false;
+    let mut prev = ' ';
+    for (i, c) in line.char_indices() {
+        match c {
+            '"' if prev != '\\' => in_str = !in_str,
+            '/' if !in_str && prev == '/' => return &line[..i - 1],
+            _ => {}
+        }
+        prev = c;
+    }
+    if in_str { "" } else { line }
+}
+
 /// Häufige rustc-/clippy-Meldungen auf Deutsch. None = unbekannt, dann bleibt das Original.
 pub fn deutsch(msg: &str) -> Option<String> {
     static MUSTER: LazyLock<Vec<(Regex, &str)>> = LazyLock::new(|| {
@@ -302,6 +401,10 @@ pub fn deutsch(msg: &str) -> Option<String> {
             (r"^this `if` has identical blocks$", "Beide Zweige vom `if` sind gleich"),
             (r"^needless `return` statement$", "Das `return` ist unnötig, der letzte Ausdruck wird eh zurückgegeben"),
             (r"^length comparison to zero$", "Statt Länge mit 0 vergleichen: `.is_empty()` nehmen"),
+            (r"^equality checks against true are unnecessary$", "`== true` ist unnötig"),
+            (r"^equality checks against false can be replaced by a negation$", "Statt `== false` einfach `!` davor"),
+            (r"^useless use of `format!`$", "`format!` ohne Platzhalter ist unnötig"),
+            (r"^writing `&(String|Vec)(.*)` instead of `(.+)` involves a new object where a slice will do$", "Parameter `&$1$2`: besser `$3`, das nimmt mehr an"),
             (r"^used `unwrap\(\)` on (.+)$", "`unwrap()` stürzt ab, wenn hier kein Wert ist"),
             (r"^called `(.+)` on (.+)$", "`$1` geht einfacher"),
             // Hilfe-Texte
@@ -314,6 +417,7 @@ pub fn deutsch(msg: &str) -> Option<String> {
             (r"^remove this `mut`$", "`mut` löschen"),
             (r"^consider changing this to be mutable: `(.+)`$", "veränderbar machen: `$1`"),
             (r"^try: `(.+)`$", "besser: `$1`"),
+            (r"^change this to: `(.+)`$", "besser: `$1`"),
             (r"^try this: `(.+)`$", "besser: `$1`"),
             (r"^remove `return`: `(.+)`$", "`return` weglassen: `$1`"),
             (r"^remove this: `(.*)`$", "das hier löschen"),
@@ -373,6 +477,29 @@ mod tests {
         assert_eq!(deutsch("convert the identifier to snake case: `foo_bar`").unwrap(), "so schreiben: `foo_bar`");
         assert_eq!(deutsch("unused variable: `x`").unwrap(), "Die Variable `x` wird nie benutzt");
         assert!(deutsch("something totally new").is_none());
+    }
+
+    #[test]
+    fn stil_ohne_clippy() {
+        let code = "fn f(v: &Vec<i32>, s: &String) -> bool {\n    if v.len() == 0 { return false; }\n    let ok = s.len() > 0 == true;\n    let t = format!(\"hallo\"); // v.len() == 0\n    return ok;\n}\n";
+        let p = stil("src/main.rs", code);
+        let msgs: Vec<_> = p.iter().map(|p| (p.line, p.msg.as_str(), p.fixes[0].edits[0].text.as_str())).collect();
+        assert_eq!(
+            msgs,
+            [
+                (0, "writing `&Vec<i32>` instead of `&[i32]` involves a new object where a slice will do", "&[i32]"),
+                (0, "writing `&String` instead of `&str` involves a new object where a slice will do", "&str"),
+                (1, "length comparison to zero", "v.is_empty()"),
+                (2, "length comparison to zero", "!s.is_empty()"),
+                (3, "useless use of `format!`", "\"hallo\".to_string()"),
+                (4, "needless `return` statement", "ok"),
+            ]
+        );
+        let sure: Vec<_> = p.iter().filter(|p| p.fixes[0].sure).map(|p| &p.fixes[0].edits[0]).collect();
+        let fixed = crate::backend::apply_edits(code, &sure);
+        assert!(fixed.contains("    ok\n}") && fixed.contains("if v.is_empty() { return false; }"), "{fixed}");
+        assert!(stil("a.rs", "let x = y == true;\nlet z = a.b() != false;").iter().map(|p| &p.fixes[0].edits[0].text).eq(["y", "a.b()"]));
+        assert!(deutsch("useless use of `format!`").is_some());
     }
 
     #[test]

@@ -375,8 +375,8 @@ const EN: &[(&str, &str)] = &[
     ("Für Menüs und Texte", "For menus and text"), ("Ansicht", "View"), ("Minimap", "Minimap"),
     ("Kleine Übersicht rechts neben dem Code", "Small overview next to the code"),
     ("Wie Syntax deinen Code prüft und erklärt.", "How Syntax checks and explains your code."), ("Prüfen", "Checking"),
-    ("Gründlich prüfen (Clippy)", "Thorough check (Clippy)"),
-    ("Findet auch Stilfehler, falsche Groß-/Kleinschreibung und unnötigen Code", "Also finds style issues, wrong casing and needless code"),
+    ("Clippy zusätzlich nutzen", "Also use Clippy"),
+    ("Syntax prüft den Stil schon selbst. Mit Clippy (falls installiert) kommen noch viele Regeln dazu", "Syntax already checks style itself. Clippy (if installed) adds many more rules"),
     ("Erklär-Hinweise im Code", "Explanation hints in code"), ("Graue Erklärung hinter der Zeile, nie in der Datei", "Grey note after the line, never in the file"),
     ("Rust-Datenbank", "Rust database"), ("Ordner mit methoden.json und syntax.json", "Folder with methoden.json and syntax.json"),
     ("Neu laden", "Reload"), ("Funktionen geladen", "functions loaded"),
@@ -604,7 +604,7 @@ impl Default for App {
             db_dir: db_default(),
             wissen: None,
             explain: true,
-            clippy: true,
+            clippy: false,
             has_clippy: None,
             sel_lines: (0, 0),
             creating: None,
@@ -2348,7 +2348,7 @@ impl App {
         Self::page_title(ui, &t, "Analyse", "Wie Syntax deinen Code prüft und erklärt.");
         heading(ui, &t, "Prüfen");
         card(ui, &t, |ui| {
-            setting_row(ui, &t, "Gründlich prüfen (Clippy)", "Findet auch Stilfehler, falsche Groß-/Kleinschreibung und unnötigen Code", |ui| {
+            setting_row(ui, &t, "Clippy zusätzlich nutzen", "Syntax prüft den Stil schon selbst. Mit Clippy (falls installiert) kommen noch viele Regeln dazu", |ui| {
                 if toggle(ui, &mut self.clippy, &t).changed() {
                     changed = true;
                     self.check_again = true;

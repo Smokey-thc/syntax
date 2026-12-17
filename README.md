@@ -58,11 +58,11 @@ src/main.rs:1:4 Warnung: Funktion `Rechnen` sollte klein_mit_unterstrich heißen
 Für denselben Code gibt der Compiler roh 26 Zeilen aus, `syntax-check` nur das Nötige.
 
 ```text
-syntax-check [ordner] [--fix] [--en] [--schnell]
+syntax-check [ordner] [--fix] [--en] [--clippy]
 
 --fix      sichere Korrekturen selbst einsetzen, danach nur zeigen, was übrig ist
 --en       Original-Meldungen auf Englisch
---schnell  nur cargo check, ohne Clippy
+--clippy   zusätzlich Clippy nutzen (muss installiert sein)
 ```
 
 Exit-Code: `0` keine Fehler, `1` Fehler gefunden, `2` Prüfen ging nicht.
@@ -77,7 +77,7 @@ syntax-check erneut, bis "Keine Probleme." kommt.
 
 ## Selbst bauen
 
-Du brauchst [Rust](https://rustup.rs). Clippy ist optional, findet aber mehr Stilfehler.
+Du brauchst nur [Rust](https://rustup.rs). Clippy ist nicht nötig: Syntax prüft die häufigsten Stilfehler selbst (`.len() == 0`, `== true`, unnötiges `return`, `format!` ohne Platzhalter, `&String`/`&Vec` als Parameter). Wer Clippy installiert hat, kann es in den Einstellungen zuschalten.
 
 ```sh
 git clone https://github.com/Smokey-thc/syntax.git

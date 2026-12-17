@@ -2,10 +2,10 @@
 //! Statt hunderter Zeilen Compiler-Ausgabe kommt eine Zeile pro Problem: Datei:Zeile:Spalte, Art, Meldung, Lösung,
 //! darunter die betroffene Codezeile. So muss eine KI die Datei zum Reparieren nicht erst lesen.
 //!
-//!   syntax-check [ordner] [--fix] [--en] [--schnell]
+//!   syntax-check [ordner] [--fix] [--en] [--clippy]
 //!   --fix      sichere Korrekturen von Rust selbst einsetzen, danach nur noch zeigen, was übrig ist
 //!   --en       Original-Meldungen auf Englisch statt Deutsch
-//!   --schnell  nur `cargo check`, ohne Clippy (findet dann keine Stilfehler)
+//!   --clippy   Clippy statt der eigenen Stil-Regeln (muss installiert sein, findet mehr)
 //!
 //! Exit-Code: 0 = keine Fehler, 1 = Fehler gefunden, 2 = Prüfen ging nicht.
 #![allow(dead_code)] // backend.rs wird mit der Oberfläche geteilt, hier brauchen wir nur einen Teil
@@ -21,18 +21,18 @@ use std::path::{Path, PathBuf};
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.iter().any(|a| a == "-h" || a == "--help") {
-        println!("syntax-check [ordner] [--fix] [--en] [--schnell]\nKurze Fehlerliste eines Rust-Projekts, eine Zeile pro Problem.\n--fix setzt sichere Korrekturen selbst ein.");
+        println!("syntax-check [ordner] [--fix] [--en] [--clippy]\nKurze Fehlerliste eines Rust-Projekts, eine Zeile pro Problem.\n--fix setzt sichere Korrekturen selbst ein.");
         return;
     }
     let english = args.iter().any(|a| a == "--en");
-    let quick = args.iter().any(|a| a == "--schnell");
+    let use_clippy = args.iter().any(|a| a == "--clippy");
     let fix = args.iter().any(|a| a == "--fix");
     let root = args.iter().find(|a| !a.starts_with("--")).map_or_else(|| PathBuf::from("."), PathBuf::from);
     if !root.join("Cargo.toml").exists() {
         println!("Kein Cargo-Projekt: {} (Cargo.toml fehlt)", root.display());
         std::process::exit(2);
     }
-    let clippy = !quick && backend::has_clippy();
+    let clippy = use_clippy && backend::has_clippy();
     let (mut problems, mut out) = check(&root, clippy);
     if fix {
         let n = fix_sure(&root, &problems);

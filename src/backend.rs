@@ -297,7 +297,10 @@ pub fn cargo_check(root: PathBuf, clippy: bool, tx: Sender<Msg>, wake: Wake) {
         let out = command("cargo").args([tool, "--message-format=json"]).current_dir(&root).output();
         let msg = match out {
             Ok(out) => {
-                let (problems, mut text) = parse_check(&String::from_utf8_lossy(&out.stdout));
+                let (mut problems, mut text) = parse_check(&String::from_utf8_lossy(&out.stdout));
+                if !clippy {
+                    problems.extend(own_style(&root));
+                }
                 if text.is_empty() || !out.status.success() {
                     // Fehler ohne JSON, z. B. kaputte Cargo.toml, stehen nur in stderr
                     text.extend(String::from_utf8_lossy(&out.stderr).lines().map(str::to_owned));
@@ -309,6 +312,20 @@ pub fn cargo_check(root: PathBuf, clippy: bool, tx: Sender<Msg>, wake: Wake) {
         let _ = tx.send(msg);
         wake();
     });
+}
+
+/// Eigene Stil-Regeln über alle .rs-Dateien, wenn Clippy nicht läuft.
+fn own_style(root: &Path) -> Vec<Problem> {
+    let mut out = Vec::new();
+    for (path, _) in scan(root) {
+        let Ok(rel) = path.strip_prefix(root) else { continue };
+        if path.extension().is_some_and(|e| e == "rs") {
+            if let Some((text, _)) = read_text(&path) {
+                out.extend(crate::analyse::stil(&rel.to_string_lossy().replace('\\', "/"), &text));
+            }
+        }
+    }
+    out
 }
 
 fn parse_check(stdout: &str) -> (Vec<Problem>, Vec<String>) {
