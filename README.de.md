@@ -147,9 +147,10 @@ Der Analysierer liest seine Datenbank (`methoden.json`, `syntax.json` und `index
 - [x] Außerhalb gelöschte Dateien verschwinden aus Dateibaum und Tabs
 - [x] Beheben für `let x: i32 = "5"` und Tipp bei Methode als Funktion
 - [x] Eigener Code-Versteher (ohne Clippy und rust-analyzer): Regeln, die einen Typ brauchen, melden nur, wenn der Typ sicher feststeht
+- [x] Typ beim Drüberfahren mit der Maus, wenn er sicher feststeht, auch bei `match`/`if` als Wert und std-Funktionen wie `fs::read_to_string`
+- [x] Methoden-Texte passend zum sicheren Typ, auch bei Zahlen, `char` und `bool`
 
 **Als Nächstes**
-- [ ] Datenbank-Texte schärfen, z. B. `.is_empty()` passend zum Typ statt immer „Vector“
 - [ ] `cargo fmt` beim Speichern und ein Test-Knopf für `cargo test`
 - [ ] Umbenennen über mehrere Dateien hinweg
 

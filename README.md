@@ -146,9 +146,10 @@ The analyzer reads its knowledge base (`methoden.json`, `syntax.json` and `index
 - [x] Files deleted outside the editor disappear from the file tree and tabs
 - [x] Fix for `let x: i32 = "5"` and a hint when a method is called like a function
 - [x] Own code understander (no Clippy, no rust-analyzer): rules that need a type only report when the type is certain
+- [x] Hover shows the type when it is certain, also for `match`/`if` values and std functions like `fs::read_to_string`
+- [x] Method texts matched to the certain type, also for numbers, `char` and `bool`
 
 **Next**
-- [ ] Sharper knowledge base texts, e.g. `.is_empty()` matched to the type instead of always "Vector"
 - [ ] English explanations in the analyzer
 - [ ] `cargo fmt` on save and a test button for `cargo test`
 - [ ] Rename across multiple files
