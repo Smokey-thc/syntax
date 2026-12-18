@@ -572,9 +572,10 @@ impl Projekt {
     pub fn typ_am_wort(&self, pfad: &str, byte: usize) -> Option<Typ> {
         let d = self.datei(pfad)?;
         let f = &self.dateien[d];
-        let j = f.toks.iter().position(|t| t.von <= byte && byte < t.bis.max(t.von + 1))?;
+        // `<=`: die Maus auf der rechten Hälfte des letzten Buchstabens landet schon hinter dem Wort
+        let j = f.toks.iter().position(|t| t.von <= byte && byte <= t.bis && matches!(t.art, Art::Wort))?;
         let wort = f.s(j);
-        if !matches!(f.toks[j].art, Art::Wort) || SCHLUESSEL.contains(&wort) || matches!(f.s(j + 1), "!" | "::") || wort.starts_with(|z: char| z.is_uppercase()) {
+        if SCHLUESSEL.contains(&wort) || matches!(f.s(j + 1), "!" | "::") || wort.starts_with(|z: char| z.is_uppercase()) {
             return None;
         }
         // `name(…)` / `.name::<T>(…)`: Rückgabe des Aufrufs
@@ -2171,6 +2172,7 @@ mod tests {
         let bei = |wo: &str, plus: usize| p.typ_am_wort("src/main.rs", t.find(wo).expect("da") + plus).and_then(|t| t.anzeige());
         assert_eq!(bei("v.iter", 0).as_deref(), Some("Vec<u8>"));
         assert_eq!(bei("len()", 1).as_deref(), Some("usize"));
+        assert_eq!(bei("len()", 3).as_deref(), Some("usize")); // direkt hinter dem Wort
         assert_eq!(bei("first", 0).as_deref(), Some("Option<u8>"));
         assert_eq!(bei("n.len", 0).as_deref(), Some("[String]"));
         assert_eq!(bei("let s", 4).as_deref(), Some("usize"));
