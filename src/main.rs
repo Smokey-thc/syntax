@@ -543,7 +543,7 @@ struct App {
     complete_sel: usize,                                                // Autovervollständigung: gewählte Zeile
     complete_open: bool,                                                // Liste war im letzten Bild offen
     complete_skip: Option<usize>,                                       // mit Esc zugemacht an dieser Stelle
-    complete_click: Option<usize>,                                      // mit der Maus gewählt, wird im nächsten Bild eingesetzt
+    complete_rows: Vec<(Rect, String)>,                                 // Vorschläge im letzten Bild: wo, welcher Name
     create_focus: bool,
     files: Vec<File>,
     open_dirs: HashSet<String>,
@@ -627,7 +627,7 @@ impl Default for App {
             complete_sel: 0,
             complete_open: false,
             complete_skip: None,
-            complete_click: None,
+            complete_rows: Vec::new(),
             create_focus: false,
             files: Vec::new(),
             open_dirs: HashSet::new(),
@@ -2842,10 +2842,42 @@ impl App {
                 }
             });
         }
-        // Klick in die Liste: der Editor hatte kurz den Fokus verloren, jetzt wie Enter einsetzen
-        if let Some(k) = self.complete_click.take().filter(|_| ui.memory(|m| m.has_focus(id))) {
-            self.complete_sel = k;
-            comp_key = Some(3);
+        // Maus in die Liste gedrückt: gleich hier einsetzen, beim Drücken verliert der Editor sonst den Fokus und die Liste ist weg
+        #[cfg(neu)]
+        if let Some(p) = ui.input(|i| i.pointer.press_origin().filter(|_| i.pointer.primary_pressed())) {
+            let name = self.complete_rows.iter().find(|(r, _)| r.contains(p)).map(|(_, n)| n.clone());
+            let cursor = egui::text_edit::TextEditState::load(ui.ctx(), id).and_then(|st| st.cursor.char_range()).map(|r| r.primary.index.0);
+            if let (Some(name), Some(c)) = (name, cursor) {
+                let text = &mut self.files[active].text;
+                set_cursor(ui.ctx(), id, neu::vorschlag_einsetzen(text, c, &name));
+                self.complete_rows.clear();
+                ui.memory_mut(|m| m.request_focus(id));
+                ui.ctx().request_repaint();
+            }
+        }
+        // Klammern und Anführungszeichen automatisch schließen: Eingaben abfangen, bevor das Textfeld sie sieht
+        #[cfg(neu)]
+        if ui.memory(|m| m.has_focus(id)) {
+            if let Some(r) = egui::text_edit::TextEditState::load(ui.ctx(), id).and_then(|st| st.cursor.char_range()) {
+                let (mut a, mut b) = (r.primary.index.0.min(r.secondary.index.0), r.primary.index.0.max(r.secondary.index.0));
+                let mut neu_cursor = None;
+                let text = &mut self.files[active].text;
+                ui.input_mut(|i| {
+                    i.events.retain(|e| {
+                        let c = match e {
+                            egui::Event::Text(t) => neu::tippen(text, a, b, t),
+                            egui::Event::Key { key: Key::Backspace, pressed: true, modifiers, .. } if modifiers.is_none() && a == b => neu::rueckschritt(text, a),
+                            _ => None,
+                        };
+                        let Some(c) = c else { return true };
+                        (a, b, neu_cursor) = (c, c, Some(c));
+                        false
+                    });
+                });
+                if let Some(c) = neu_cursor {
+                    set_cursor(ui.ctx(), id, c);
+                }
+            }
         }
         let dirty = self.files[active].text != self.files[active].saved;
         let wissen = match &self.wissen {
@@ -3008,13 +3040,9 @@ impl App {
         });
         let (text_top, row_h) = out.inner;
         if let Some((pos, items)) = popup {
-            let _geklickt = completion_popup(ui.ctx(), id, pos, &items, self.complete_sel, &t);
-            #[cfg(neu)]
-            if let Some(k) = _geklickt {
-                self.complete_click = Some(k);
-                ui.memory_mut(|m| m.request_focus(id));
-                ui.ctx().request_repaint();
-            }
+            self.complete_rows = completion_popup(ui.ctx(), id, pos, &items, self.complete_sel, &t).into_iter().zip(items.iter().map(|(n, _)| n.clone())).collect();
+        } else {
+            self.complete_rows.clear();
         }
 
         // Zeilennummern: nur die sichtbaren zeichnen
@@ -3281,18 +3309,16 @@ fn rename_word(text: &str, old: &str, new: &str) -> String {
 }
 
 /// Liste der Vorschläge unter dem Cursor: Methode und was sie tut
-/// Zeichnet die Vorschlagsliste; mit neu.rs auch per Maus: gibt die angeklickte Zeile zurück.
-fn completion_popup(ctx: &egui::Context, id: Id, pos: Pos2, items: &[(String, String)], sel: usize, t: &Theme) -> Option<usize> {
-    let mut geklickt = None;
+/// Zeichnet die Vorschlagsliste; gibt zurück, wo die Zeilen stehen (zum Auswählen mit der Maus).
+fn completion_popup(ctx: &egui::Context, id: Id, pos: Pos2, items: &[(String, String)], sel: usize, t: &Theme) -> Vec<Rect> {
+    let mut zeilen = Vec::new();
     egui::Area::new(id.with("vorschlaege")).fixed_pos(pos).order(egui::Order::Foreground).interactable(cfg!(neu)).show(ctx, |ui| {
         Frame::new().fill(t.popup).corner_radius(8).inner_margin(4).show(ui, |ui| {
             ui.set_width(420.0);
             ui.spacing_mut().item_spacing.y = 0.0;
             for (k, (name, what)) in items.iter().enumerate() {
-                let (r, resp) = ui.allocate_exact_size(vec2(420.0, 24.0), if cfg!(neu) { Sense::click() } else { Sense::hover() });
-                if resp.clicked() {
-                    geklickt = Some(k);
-                }
+                let (r, resp) = ui.allocate_exact_size(vec2(420.0, 24.0), Sense::hover());
+                zeilen.push(r);
                 if k == sel || cfg!(neu) && resp.hovered() {
                     ui.painter().rect_filled(r, 5.0, t.selection);
                 }
@@ -3306,7 +3332,7 @@ fn completion_popup(ctx: &egui::Context, id: Id, pos: Pos2, items: &[(String, St
             ui.label(RichText::new(tr(hilfe)).size(11.0).color(t.dim));
         });
     });
-    geklickt
+    zeilen
 }
 
 /// "src/a/b.rs" -> ["src", "src/a"]: die Ordner, die im Baum offen sein müssen

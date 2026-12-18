@@ -233,6 +233,69 @@ pub fn wort_erklaerung(w: &crate::analyse::Wissen, datei: &str, zeichen: usize) 
     Some((zeile_nr, format!("{}: {}", h.code, h.text)))
 }
 
+/// Vorschlag einsetzen: das angefangene Wort vor dem Cursor (Zeichen `c`) wird zu `name()`.
+/// Gibt den neuen Cursor in Zeichen zurück: in den Klammern.
+pub fn vorschlag_einsetzen(text: &mut String, c: usize, name: &str) -> usize {
+    let b = text.char_indices().nth(c).map_or(text.len(), |(i, _)| i);
+    let s = text[..b].char_indices().rev().take_while(|(_, z)| z.is_alphanumeric() || *z == '_').last().map_or(b, |(i, _)| i);
+    let anfang = text[..s].chars().count();
+    text.replace_range(s..b, &format!("{name}()"));
+    anfang + name.chars().count() + 1
+}
+
+/// Klammern und Anführungszeichen automatisch schließen. `von..bis` ist die Auswahl in Zeichen.
+/// Gibt den neuen Cursor zurück, wenn die Eingabe hier erledigt wurde, sonst None (normal tippen).
+/// `'` bleibt aus: in Rust steht es meist allein (`'a`, `'static`).
+pub fn tippen(text: &mut String, von: usize, bis: usize, eingabe: &str) -> Option<usize> {
+    let byte = |t: &str, c: usize| t.char_indices().nth(c).map_or(t.len(), |(i, _)| i);
+    let (a, b) = (byte(text, von), byte(text, bis));
+    let danach = text[b..].chars().next();
+    let zu = match eingabe {
+        "(" => ')',
+        "[" => ']',
+        "{" => '}',
+        "\"" => '"',
+        ")" | "]" | "}" => {
+            // steht das schließende Zeichen schon da: nur drüberspringen
+            return (von == bis && danach == eingabe.chars().next()).then_some(von + 1);
+        }
+        _ => return None,
+    };
+    if von != bis {
+        // Auswahl einklammern
+        let innen = text[a..b].to_owned();
+        text.replace_range(a..b, &format!("{eingabe}{innen}{zu}"));
+        return Some(bis + 2);
+    }
+    if eingabe == "\"" {
+        if danach == Some('"') {
+            return Some(von + 1); // schließendes `"` schon da
+        }
+        let davor = text[..a].chars().next_back();
+        if davor.is_some_and(|z| z.is_alphanumeric() || z == '"' || z == '\\') {
+            return None; // `r"`, `b"`, mitten im Wort oder nach `\`: nicht verdoppeln
+        }
+    }
+    // nur vor Leerraum, Zeilenende, Satzzeichen oder einer schließenden Klammer, sonst stört es beim Umschreiben
+    if danach.is_some_and(|z| !z.is_whitespace() && !")]};,.".contains(z)) {
+        return None;
+    }
+    text.insert_str(a, &format!("{eingabe}{zu}"));
+    Some(von + 1)
+}
+
+/// Backspace zwischen einem leeren Paar `(|)`: beide Zeichen weg. Gibt den neuen Cursor zurück.
+pub fn rueckschritt(text: &mut String, c: usize) -> Option<usize> {
+    let b = text.char_indices().nth(c).map_or(text.len(), |(i, _)| i);
+    let davor = text[..b].chars().next_back()?;
+    let danach = text[b..].chars().next()?;
+    if !["()", "[]", "{}", "\"\""].contains(&format!("{davor}{danach}").as_str()) {
+        return None;
+    }
+    text.replace_range(b - davor.len_utf8()..b + danach.len_utf8(), "");
+    Some(c - 1)
+}
+
 /// Typnamen in der Datenbank zu einem geschriebenen Typ, außen zuerst:
 /// `Arc<Mutex<Vec<u8>>>` → Arc, Mutex, Vec, slice; `AtomicUsize` → Atomic; `&[u8]` → slice
 fn kandidaten(typ: &str) -> Vec<String> {
@@ -346,6 +409,39 @@ mod tests {
         assert_eq!(bei("push").map(|(n, t)| (n, t.starts_with(".push(): "))), Some((2, true)));
         assert_eq!(bei("main"), Some((0, "fn main: definiert die Funktion `main`".to_owned())));
         assert!(bei("1);").is_none(), "Zahlen erklärt man nicht");
+    }
+
+    #[test]
+    fn vorschlag_mit_der_maus() {
+        let mut t = "v.pu\nweiter".to_owned();
+        assert_eq!(vorschlag_einsetzen(&mut t, 4, "push_str"), 11);
+        assert_eq!(t, "v.push_str()\nweiter");
+        let mut t = "größe.le".to_owned();
+        assert_eq!(vorschlag_einsetzen(&mut t, 8, "len"), 10);
+        assert_eq!(t, "größe.len()");
+    }
+
+    #[test]
+    fn klammern_automatisch_schliessen() {
+        let tipp = |t: &str, von: usize, bis: usize, e: &str| {
+            let mut t = t.to_owned();
+            let c = tippen(&mut t, von, bis, e);
+            (t, c)
+        };
+        assert_eq!(tipp("f", 1, 1, "("), ("f()".into(), Some(2)));
+        assert_eq!(tipp("let v = ;", 8, 8, "["), ("let v = [];".into(), Some(9)));
+        assert_eq!(tipp("x", 1, 1, "\""), ("x".into(), None), "mitten im Wort nicht");
+        assert_eq!(tipp("let s = ", 8, 8, "\""), ("let s = \"\"".into(), Some(9)));
+        assert_eq!(tipp("f()", 2, 2, ")"), ("f()".into(), Some(3)), "über `)` springen");
+        assert_eq!(tipp("f(", 2, 2, ")"), ("f(".into(), None), "kein `)` da: normal tippen");
+        assert_eq!(tipp("a + b", 0, 5, "("), ("(a + b)".into(), Some(7)), "Auswahl einklammern");
+        assert_eq!(tipp("fx", 1, 1, "("), ("fx".into(), None), "vor einem Wort nicht");
+        assert_eq!(tipp("'a", 0, 0, "'"), ("'a".into(), None));
+        assert_eq!(tipp("größe", 5, 5, "("), ("größe()".into(), Some(6)));
+        let mut t = "f()".to_owned();
+        assert_eq!((rueckschritt(&mut t, 2), t.as_str()), (Some(1), "f"));
+        let mut t = "f(x)".to_owned();
+        assert_eq!((rueckschritt(&mut t, 2), t.as_str()), (None, "f(x)"));
     }
 
     #[test]
