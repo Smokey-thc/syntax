@@ -82,13 +82,14 @@ pub fn stil(path: &str, zeilen: &[(&str, String, bool)], lints: &Lints, out: &mu
 /// Regeln, die nur bei einem bestimmten Typ stimmen. `stil` meldet Kandidaten, `projekt()` behält nur die mit sicherem Typ.
 /// Spalten: Lint (wie bei Clippy), Gruppe ('s' Standard, 'p' streng), Muster (`@` = Ausdruck), Meldung, deutsch, Ersatz.
 #[rustfmt::skip]
-const TYP_REGELN: [(&str, char, &str, &str, &str, &str); 6] = [
+const TYP_REGELN: [(&str, char, &str, &str, &str, &str); 7] = [
     ("clone_on_copy", 's', r"\b@\.clone\(\)", "using `clone` on a type which implements the `Copy` trait", "`.clone()` ist bei Copy-Typen (Zahlen, bool, char) unnötig: einfach den Wert nehmen, bei einer Referenz `*x`", ""),
     // vor `unnecessary_cast`: `x.abs() as u32` passt auf beide, an derselben Stelle bleibt nur die erste
     ("cast_abs_to_unsigned", 's', r"\b@\.abs\(\) as (u8|u16|u32|u64|u128|usize)\b", "casting the result of `abs()` to an unsigned type", "`.unsigned_abs()` nehmen: `.abs()` läuft beim kleinsten Wert über", "$1.unsigned_abs() as $2"),
     ("unnecessary_cast", 's', r"\b@ as (i8|i16|i32|i64|i128|isize|u8|u16|u32|u64|u128|usize|f32|f64)\b", "casting to the same type is unnecessary", "Hat schon genau diesen Typ: ` as …` weglassen", "$1"),
     ("neg_cmp_op_on_partial_ord", 's', r"!\(\s*@\s*(?:<=|>=|<|>)[^()&|]*\)", "the use of negated comparison operators on partially ordered types produces code that is hard to read and refactor, please consider using the `partial_cmp` method instead, to make it clear that the two values could be incomparable", "Bei Kommazahlen ist `!(a < b)` nicht dasselbe wie `a >= b` (wegen NaN): lieber `partial_cmp` nehmen", ""),
     ("iter_next_slice", 's', r"\b@\.iter\(\)\.next\(\)", "using `.iter().next()` on a `Vec`", "Kürzer: `.first()`", "$1.first()"),
+    ("implicit_clone", 'p', r"\b@\.to_string\(\)", "implicitly cloning a `String` by calling `to_string` on its dereferenced type", "Das ist schon ein `String`: `.clone()` sagt klarer, dass kopiert wird", "$1.clone()"),
     ("stable_sort_primitive", 'p', r"\b@\.sort\(\)", "used `sort` on primitive type", "Bei Zahlen, bool und char ist `.sort_unstable()` schneller und gibt dasselbe", "$1.sort_unstable()"),
 ];
 
@@ -115,6 +116,7 @@ fn typ_regel(i: usize, pj: &verstehen::Projekt, p: &mut Problem, start: usize, v
         }
         "neg_cmp_op_on_partial_ord" => matches!(k, "f32" | "f64" | "{komma}"),
         "iter_next_slice" => k == "Vec",
+        "implicit_clone" => k == "String",
         "stable_sort_primitive" => matches!(k, "Vec" | "[]") && t.arg(0).is_some_and(|e| GANZ_ORD.contains(&e.kopf.as_str()) || e.kopf == "bool"),
         _ => false,
     }
@@ -197,7 +199,28 @@ pub fn projekt(out: &mut Vec<Problem>, texte: &[(String, String)]) {
             }
             m if m.starts_with("approximate value of") => genug_stellen(treffer, m),
             // `.len()` gibt es nur bei echten Sammlungen, nicht bei jedem Typ mit `.iter()`
-            m if m.starts_with("called `.iter().count()`") || m.starts_with("called `.into_iter().count()`") => ist(vor(von), &SAMMLUNG),
+            // bei sicherer Sammlung ist `.len()` auch sicher richtig: dann darf `--fix` es einsetzen
+            m if m.starts_with("called `.iter().count()`") || m.starts_with("called `.into_iter().count()`") => {
+                let ok = ist(vor(von), &SAMMLUNG);
+                if ok {
+                    p.fixes.iter_mut().for_each(|f| f.sure = true);
+                }
+                ok
+            }
+            // Elemente, die Copy sind: Clippy schlägt `.copied()` vor (bleibt ein Hinweis: ob `x` eine Referenz ist, weiß Syntax nicht)
+            "you are using an explicit closure for cloning elements" => {
+                let ok = empfaenger_passt(&pj, p, start, von, treffer);
+                let element = vor(von).and_then(|t| t.arg(0));
+                if ok && treffer.contains(".clone()") && element.is_some_and(|e| ZAHL.contains(&e.kopf.as_str()) || matches!(e.kopf.as_str(), "bool" | "char") || pj.ist_copy(&e)) {
+                    "you are using an explicit closure for copying elements".clone_into(&mut p.msg);
+                    for f in &mut p.fixes {
+                        "Kürzer: `.copied()`".clone_into(&mut f.label);
+                        f.edits.iter_mut().for_each(|e| ".copied()".clone_into(&mut e.text));
+                    }
+                    p.help = vec!["Kürzer: `.copied()`".to_owned()];
+                }
+                ok
+            }
             // `.get(n)` gibt es bei Vec, Slice und VecDeque, nicht bei jedem Typ mit `.iter()`
             m if m.starts_with("called `.iter().nth()`") || m.starts_with("called `.iter_mut().nth()`") => ist(vor(von), &["Vec", "[]", "VecDeque"]),
             // `.bytes()` von `io::Read` (Datei, Puffer …) liefert Ergebnisse, kein `.len()` und kein `.as_bytes()`
@@ -557,6 +580,22 @@ mod tests {
         // .iter().next() nur bei Vec (bei `&[T]` meldet Clippy das nicht)
         assert_eq!(fix("fn f(v: Vec<u8>) {\n    let a = v.iter().next();\n}\n", ".iter().next()").as_deref(), Some("v.first()"));
         assert!(!hat("fn f(v: &[u8]) {\n    let a = v.iter().next();\n}\n", ".iter().next()"));
+        // String.to_string() → clone() (streng, wie Clippy)
+        let streng = Lints { streng: true, ..Lints::default() };
+        let kopie = |t: &str| pruefen(t, &streng).into_iter().find(|p| p.msg.starts_with("implicitly cloning")).map(|p| p.fixes[0].edits[0].text.clone());
+        assert_eq!(kopie("fn f(s: String) {\n    let t = s.to_string();\n}\n").as_deref(), Some("s.clone()"));
+        assert_eq!(kopie("fn f(s: &str) {\n    let t = s.to_string();\n}\n"), None);
+        assert_eq!(kopie("fn f(s: u8) {\n    let t = s.to_string();\n}\n"), None);
+        // .iter().count(): bei sicherem Vec ein sicherer Fix, sonst gar nichts
+        let zaehlen = |t: &str| pruefen(t, &Lints::default()).into_iter().find(|p| p.msg.contains(".iter().count()")).map(|p| p.fixes[0].sure);
+        assert_eq!(zaehlen("fn f(v: Vec<u8>) {\n    let n = v.iter().count();\n}\n"), Some(true));
+        assert_eq!(zaehlen("fn f(v: impl Iterator<Item = u8>) {\n    let n = v.iter().count();\n}\n"), None);
+        // .map(|x| x.clone()) bei Zahlen: .copied()
+        let karte = |t: &str| pruefen(t, &Lints::default()).into_iter().find(|p| p.msg.starts_with("you are using an explicit closure")).map(|p| (p.msg, p.fixes[0].edits[0].text.clone()));
+        let (msg, fix) = karte("fn f(v: Vec<u8>) {\n    let w: Vec<u8> = v.iter().map(|x| x.clone()).collect();\n}\n").expect("Treffer");
+        assert_eq!((msg.as_str(), fix.as_str()), ("you are using an explicit closure for copying elements", ".copied()"));
+        let (msg, _) = karte("fn f(v: Vec<String>) {\n    let w: Vec<String> = v.iter().map(|x| x.clone()).collect();\n}\n").expect("Treffer");
+        assert_eq!(msg, "you are using an explicit closure for cloning elements");
         // stable_sort_primitive ist streng: nur, wenn eingeschaltet
         let l = Lints { streng: true, ..Lints::default() };
         let sortiert = |t: &str| pruefen(t, &l).iter().any(|p| p.msg == "used `sort` on primitive type");
