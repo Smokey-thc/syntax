@@ -191,6 +191,32 @@ impl Typ {
         out
     }
 
+    /// Wie der Typ im Code hieße, ohne `&`: `Vec<u8>`, `Option<_>` (`_` = nicht sicher bekannt). None bei Modulen.
+    pub fn anzeige(&self) -> Option<String> {
+        let arg = |t: &Option<Typ>| t.as_ref().and_then(Typ::anzeige).unwrap_or_else(|| "_".into());
+        let liste = |a: &[Option<Typ>]| a.iter().map(arg).collect::<Vec<_>>().join(", ");
+        let k = self.kopf.as_str();
+        Some(match k {
+            "[]" => format!("[{}]", self.args.first().map_or("_".into(), arg)),
+            "()" => format!("({})", liste(&self.args)),
+            "Iterator" => format!("impl Iterator<Item = {}>", self.args.first().map_or("_".into(), arg)),
+            "{ganz}" => "{Ganzzahl}".into(),
+            "{komma}" => "{Kommazahl}".into(),
+            _ if k.starts_with("std:") => return None,
+            _ => {
+                let name = k.strip_prefix("ext:").or_else(|| k.strip_prefix("crate::")).unwrap_or(k);
+                let name = name.split('#').next().unwrap_or(name);
+                if let Some(i) = &self.innen {
+                    format!("{name}<{}>", i.anzeige()?)
+                } else if self.args.is_empty() {
+                    name.to_owned()
+                } else {
+                    format!("{name}<{}>", liste(&self.args))
+                }
+            }
+        })
+    }
+
     /// Ein Typ aus der Standardbibliothek oder ein eingebauter Typ
     pub fn aus_std(&self) -> bool {
         !self.kopf.contains(':')
@@ -421,6 +447,8 @@ struct Bindung {
     typ: Option<Typ>,
     von: usize,
     bis: usize,
+    /// wo der Name eingeführt wird (Bytes des Musters): für die Anzeige beim Drüberfahren
+    muster: (usize, usize),
 }
 
 /// Eine Funktion in Bytes, mit den generischen Namen und `Self`, die darin gelten
@@ -538,6 +566,33 @@ impl Projekt {
         let k = f.anfang(j)?;
         let sicht = Sicht { p: self, d, bind: &f.bind, fns: &f.fns, konst: &f.konst };
         sicht.kette(k, j + 1)
+    }
+
+    /// Typ des Namens, über dem die Maus bei `byte` steht: Variable, Feld, Methoden- oder Funktionsaufruf (dann die Rückgabe)
+    pub fn typ_am_wort(&self, pfad: &str, byte: usize) -> Option<Typ> {
+        let d = self.datei(pfad)?;
+        let f = &self.dateien[d];
+        let j = f.toks.iter().position(|t| t.von <= byte && byte < t.bis.max(t.von + 1))?;
+        let wort = f.s(j);
+        if !matches!(f.toks[j].art, Art::Wort) || SCHLUESSEL.contains(&wort) || matches!(f.s(j + 1), "!" | "::") || wort.starts_with(|z: char| z.is_uppercase()) {
+            return None;
+        }
+        // `name(…)` / `.name::<T>(…)`: Rückgabe des Aufrufs
+        let mut ende = j;
+        if f.s(ende + 1) == "::" && f.s(ende + 2) == "<" {
+            ende = (ende + 3..f.toks.len()).find(|&x| f.s(x) == "(" && f.s(x - 1) == ">")? - 1;
+        }
+        if f.s(ende + 1) == "(" {
+            ende = *f.paar.get(ende + 1).filter(|&&z| z != usize::MAX)?;
+        }
+        let k = f.anfang(ende)?;
+        let sicht = Sicht { p: self, d, bind: &f.bind, fns: &f.fns, konst: &f.konst };
+        // da, wo die Variable entsteht (`let x = …`, Parameter, `|x|`): die Bindung, deren Muster hier steht
+        let b = f.toks[j].von;
+        if let Some(bd) = f.bind.iter().find(|bd| bd.name == wort && bd.muster.0 <= b && b < bd.muster.1) {
+            return bd.typ.clone();
+        }
+        sicht.kette(k, ende + 1)
     }
 
     // ---------- Sammeln: Importe, Typen, Funktionen, Blöcke ----------
@@ -1090,7 +1145,9 @@ impl Projekt {
                 out.push((n, None));
             }
         }
-        neu.extend(out.into_iter().map(|(name, typ)| Bindung { name, typ, von: b.0, bis: b.1 }));
+        let f = &self.dateien[d];
+        let muster = (f.toks.get(von).map_or(0, |t| t.von), f.toks.get(bis.saturating_sub(1)).map_or(0, |t| t.bis));
+        neu.extend(out.into_iter().map(|(name, typ)| Bindung { name, typ, von: b.0, bis: b.1, muster }));
     }
 
     // ---------- Bindungen: welche Variable gilt wo ----------
@@ -1144,13 +1201,13 @@ impl Projekt {
                 let namen: Vec<usize> = (j..muster_ende).filter(|&x| f.wort(x) && !SCHLUESSEL.contains(&f.s(x))).collect();
                 if namen.len() == 1 && f.s(namen[0]) == "self" {
                     let t = if doppel.is_some() { typ(selbst.as_ref()) } else { selbst.clone() };
-                    bind.push(Bindung { name: "self".into(), typ: t, von: rv, bis: rb });
+                    bind.push(Bindung { name: "self".into(), typ: t, von: rv, bis: rb, muster: (f.toks[j].von, f.toks[muster_ende - 1].bis) });
                 } else {
                     let mut neu = Vec::new();
                     self.binde_muster(d, j, muster_ende, typ(selbst.as_ref()).as_ref(), &gen, selbst.as_ref(), (rv, rb), &mut neu);
                     for x in namen {
                         if !neu.iter().any(|b| b.name == f.s(x)) {
-                            neu.push(Bindung { name: f.s(x).to_owned(), typ: None, von: rv, bis: rb });
+                            neu.push(Bindung { name: f.s(x).to_owned(), typ: None, von: rv, bis: rb, muster: (f.toks[x].von, f.toks[x].bis) });
                         }
                     }
                     bind.extend(neu);
@@ -1272,7 +1329,7 @@ impl Projekt {
                 _ if f.wort(k) && f.s(k + 1) == "!" && self.makros.get(s).copied().unwrap_or(false) => {
                     if let Some(e) = f.paar.get(k + 2).copied().filter(|&e| e != usize::MAX) {
                         for x in muster_namen(f, k + 3, e) {
-                            neu.push(Bindung { name: x, typ: None, von: f.toks[e].bis, bis: schluss(&offen) });
+                            neu.push(Bindung { name: x, typ: None, von: f.toks[e].bis, bis: schluss(&offen), muster: (0, 0) });
                         }
                     }
                 }
@@ -2105,6 +2162,24 @@ mod tests {
 
     fn eins(text: &str, marke: &str, name: &str) -> Option<String> {
         typ_bei(&[("src/main.rs", text)], marke, name)
+    }
+
+    #[test]
+    fn typ_unter_der_maus() {
+        let t = "fn f(v: Vec<u8>, n: &[String]) {\n    let w = v.iter().map(|x| *x + 1);\n    let s = n.len();\n    let o = v.first();\n    let k = (1, 2.0);\n}\n";
+        let p = Projekt::neu(&[("src/main.rs".into(), t.into())]);
+        let bei = |wo: &str, plus: usize| p.typ_am_wort("src/main.rs", t.find(wo).expect("da") + plus).and_then(|t| t.anzeige());
+        assert_eq!(bei("v.iter", 0).as_deref(), Some("Vec<u8>"));
+        assert_eq!(bei("len()", 1).as_deref(), Some("usize"));
+        assert_eq!(bei("first", 0).as_deref(), Some("Option<u8>"));
+        assert_eq!(bei("n.len", 0).as_deref(), Some("[String]"));
+        assert_eq!(bei("let s", 4).as_deref(), Some("usize"));
+        assert_eq!(bei("let k", 4).as_deref(), Some("({Ganzzahl}, {Kommazahl})"));
+        assert_eq!(bei("let w", 4).as_deref(), Some("impl Iterator<Item = _>")); // `*x + 1`: Ergebnis nicht sicher genug
+        assert_eq!(bei("|x|", 1).as_deref(), Some("u8"));
+        assert_eq!(bei("n: &", 0).as_deref(), Some("[String]"));
+        assert_eq!(bei("fn f", 0), None); // Schlüsselwort
+        assert_eq!(bei("Vec<u8>", 0), None); // Typname selbst: nichts
     }
 
     #[test]

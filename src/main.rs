@@ -368,6 +368,7 @@ fn meldung(msg: &str) -> String {
 
 /// Englische Oberfläche: (deutsch, englisch)
 const EN: &[(&str, &str)] = &[
+    ("Typ", "Type"), ("Ohne & und &mut", "Without & and &mut"),
     ("Einstellungen", "Settings"), ("Zurück (Esc)", "Back (Esc)"), ("Oberfläche", "Appearance"), ("Analyse", "Analysis"),
     ("Tastenkürzel", "Shortcuts"), ("Sprache", "Language"), ("Farbschema", "Color theme"), ("Schrift", "Font"),
     ("Farben und Schrift. Alles gilt sofort.", "Colors and fonts. Applies instantly."),
@@ -2880,6 +2881,8 @@ impl App {
             }
         }
         let dirty = self.files[active].text != self.files[active].saved;
+        #[cfg(neu)]
+        let typ_quelle = self.root.clone().filter(|_| self.files[active].path.ends_with(".rs")).map(|r| (r, self.files[active].path.clone()));
         let wissen = match &self.wissen {
             Some(Ok(w)) => Some(w),
             _ => None,
@@ -2967,12 +2970,27 @@ impl App {
                 ui.interact(line, Id::unique(("problem", p.line, &p.msg)), Sense::hover()).on_hover_ui(|ui| problem_tip(ui, p, &t));
             }
             // Maus über einem Wort: kurz erklären, was es tut (nicht in Fehlerzeilen, da steht der Fehler)
+            // dazu der Typ, wenn der Code-Versteher ihn sicher kennt
             #[cfg(neu)]
-            if let (true, Some(w), Some(pos)) = (erklaeren, wissen, o.response.hover_pos()) {
+            if let Some(pos) = o.response.hover_pos() {
                 let zeichen = o.galley.cursor_from_pos(pos - o.galley_pos).index.0;
-                if let Some((_, tip)) = neu::wort_erklaerung(w, o.galley.text(), zeichen).filter(|(n, _)| !err_lines.contains_key(n)) {
+                let zeile = o.galley.text().chars().take(zeichen).filter(|&z| z == '\n').count();
+                let tip = erklaeren.then_some(wissen).flatten().and_then(|w| neu::wort_erklaerung(w, o.galley.text(), zeichen)).map(|(_, t)| t);
+                let typ = typ_quelle.as_ref().and_then(|(r, p)| neu::typ_hover(r, p, o.galley.text(), zeichen));
+                let typ = typ.map(|t| if english() { t.replace("{Ganzzahl}", "{integer}").replace("{Kommazahl}", "{float}") } else { t });
+                if !err_lines.contains_key(&zeile) && (tip.is_some() || typ.is_some()) {
                     Response::clone(&o.response).on_hover_ui_at_pointer(|ui| {
-                        ui.label(RichText::new(tip).size(13.0));
+                        if let Some(typ) = &typ {
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new(tr("Typ")).size(12.0).color(t.dim));
+                                ui.label(RichText::new(typ).monospace().size(13.0).color(t.accent));
+                            })
+                            .response
+                            .on_hover_text(tr("Ohne & und &mut"));
+                        }
+                        if let Some(tip) = &tip {
+                            ui.label(RichText::new(tip).size(13.0));
+                        }
                     });
                 }
             }

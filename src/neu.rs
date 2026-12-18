@@ -367,6 +367,27 @@ pub fn wort_erklaerung(w: &crate::analyse::Wissen, datei: &str, zeichen: usize) 
     Some((zeile_nr, format!("{}: {}", h.code, h.text)))
 }
 
+/// Typ unter der Maus (Zeichen `zeichen` in `datei`), so sicher wie die Regeln: sonst None.
+/// Die anderen Dateien kommen von der Platte; neu gelesen wird, wenn sich die offene Datei ändert.
+pub fn typ_hover(root: &std::path::Path, pfad: &str, datei: &str, zeichen: usize) -> Option<String> {
+    use std::hash::{Hash, Hasher};
+    thread_local! {
+        static CACHE: std::cell::RefCell<Option<(u64, verstehen::Projekt)>> = const { std::cell::RefCell::new(None) };
+    }
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    (root, pfad, datei).hash(&mut h);
+    let schluessel = h.finish();
+    let byte = datei.char_indices().nth(zeichen).map_or(datei.len(), |(b, _)| b);
+    CACHE.with_borrow_mut(|c| {
+        if c.as_ref().is_none_or(|(k, _)| *k != schluessel) {
+            let mut texte: Vec<(String, String)> = crate::backend::rs_texte(root).into_iter().filter(|(p, _)| p != pfad).collect();
+            texte.push((pfad.to_owned(), datei.to_owned())); // ungespeicherter Stand der offenen Datei
+            *c = Some((schluessel, verstehen::Projekt::neu(&texte)));
+        }
+        c.as_ref()?.1.typ_am_wort(pfad, byte)?.anzeige()
+    })
+}
+
 /// Vorschlag einsetzen: das angefangene Wort vor dem Cursor (Zeichen `c`) wird zu `name()`.
 /// Gibt den neuen Cursor in Zeichen zurück: in den Klammern.
 pub fn vorschlag_einsetzen(text: &mut String, c: usize, name: &str) -> usize {

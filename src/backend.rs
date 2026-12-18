@@ -340,27 +340,25 @@ fn doppelte_weg(problems: &mut Vec<Problem>) {
     problems.retain(|p| schon.insert((p.path.clone(), p.line, p.cols.clone(), p.msg.clone())));
 }
 
+/// Alle .rs-Dateien des Projekts: (Pfad relativ mit '/', Inhalt)
+pub(crate) fn rs_texte(root: &Path) -> Vec<(String, String)> {
+    scan(root)
+        .into_iter()
+        .filter(|(path, _)| path.extension().is_some_and(|e| e == "rs"))
+        .filter_map(|(path, _)| Some((path.strip_prefix(root).ok()?.to_string_lossy().replace('\\', "/"), read_text(&path)?.0)))
+        .collect()
+}
+
 fn own_style(root: &Path) -> Vec<Problem> {
-    let mut out = Vec::new();
-    #[cfg(neu)]
-    let mut texte = Vec::new();
     #[allow(unused_mut)]
     let mut lints = crate::analyse::Lints::aus_projekt(root);
     #[cfg(neu)]
     {
         lints.typen_pruefen = true;
     }
-    for (path, _) in scan(root) {
-        let Ok(rel) = path.strip_prefix(root) else { continue };
-        if path.extension().is_some_and(|e| e == "rs") {
-            if let Some((text, _)) = read_text(&path) {
-                let rel = rel.to_string_lossy().replace('\\', "/");
-                out.extend(crate::analyse::stil_mit(&rel, &text, &lints));
-                #[cfg(neu)]
-                texte.push((rel, text));
-            }
-        }
-    }
+    let texte = rs_texte(root);
+    #[allow(unused_mut)]
+    let mut out: Vec<Problem> = texte.iter().flat_map(|(rel, text)| crate::analyse::stil_mit(rel, text, &lints)).collect();
     #[cfg(neu)]
     crate::neu::projekt(&mut out, &texte);
     out
