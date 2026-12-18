@@ -328,6 +328,15 @@ impl Wissen {
         self.nach_name.get(name)?.iter().find(|m| m.typ == typ).map(|m| (m.wirkung.as_str(), m.kategorie.as_str()))
     }
 
+    /// Alle Typen, die eine Methode `name` haben, häufige zuerst
+    #[cfg(neu)]
+    pub fn methoden_typen(&self, name: &str) -> Vec<&str> {
+        let mut t: Vec<&str> = self.nach_name.get(name).map(|v| v.iter().map(|m| m.typ.as_str()).collect()).unwrap_or_default();
+        t.sort_by_key(|x| BELIEBT.iter().position(|b| b == x).unwrap_or(usize::MAX));
+        t.dedup();
+        t
+    }
+
     /// Erklärt eine Zeile. Kommentare und Textinhalte werden nicht als Code gelesen.
     pub fn zeile(&self, line: &str) -> Vec<Hinweis> {
         let (code, texte) = ohne_text(line);
@@ -1067,7 +1076,7 @@ fn ab_version(name: &str, vorschlag: &str) -> (u32, u32) {
 /// ohne Ersatz, "t" nicht in Traits und `impl … for` (dort ist die Signatur vorgegeben), "p"/"r" Gruppe streng/Einschränkung.
 /// Für alle `@`-Regeln gilt außerdem: bei `self` nie (oft steckt man gerade in `is_empty()` selbst, das gäbe eine
 /// Endlos-Rekursion), und endet `@` mit einem Methodenaufruf, ist der Typ unbekannt, also nur Hinweis.
-const AUSDRUCK: &str = r"([A-Za-z_][\w.]*(?:\(\))?)";
+pub(crate) const AUSDRUCK: &str = r"([A-Za-z_][\w.]*(?:\(\))?)";
 include!("regeln.rs");
 
 static REGELN: LazyLock<Vec<Regel>> = LazyLock::new(|| {

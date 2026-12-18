@@ -1,6 +1,6 @@
 // Stil-Regeln für `analyse::stil`, eingebunden mit include!. Spalten: Lint-Name (wie bei Clippy), Muster, Meldung, deutsch, Ersatz, Merkmale.
 #[rustfmt::skip]
-const REGELN_ROH: &[(&str, &str, &str, &str, &str, &str)] = &[
+pub(crate) const REGELN_ROH: &[(&str, &str, &str, &str, &str, &str)] = &[
     // Länge und Leere
     ("len_zero", r"@\.len\(\)\s*==\s*0\b", "length comparison to zero", "Statt Länge mit 0 vergleichen: `.is_empty()` nehmen", "$1.is_empty()", "!"),
     ("len_zero", r"@\.len\(\)\s*<\s*1\b", "length comparison to one", "Statt Länge mit 1 vergleichen: `.is_empty()` nehmen", "$1.is_empty()", "!"),

@@ -7,6 +7,9 @@ use regex::Regex;
 use std::sync::LazyLock;
 
 /// Zusätzliche Tipps zu einer rustc-Meldung, wenn rustc selbst keinen hat.
+#[path = "verstehen.rs"]
+pub mod verstehen;
+
 pub fn hilfe(msg: &str) -> Vec<String> {
     // häufige Methoden, die man aus Versehen wie eine Funktion aufruft oder falsch schreibt
     const METHODEN: [&str; 24] = [
@@ -71,11 +74,8 @@ fn range_loop(path: &str, zeilen: &[(&str, String, bool)], out: &mut Vec<Problem
         let alle: usize = rumpf.iter().map(|z| wort.find_iter(z).count()).sum();
         let index: usize = rumpf.iter().map(|z| z.matches(&format!("{v}[{i}]")).count()).sum();
         let v_alle: usize = rumpf.iter().map(|z| name.find_iter(z).count()).sum();
-        // nur, wenn sichtbar ist, dass `v` ein Vec, Slice oder Array ist (eigene Typen mit `[i]` gehen oft anders durch)
-        let letzter = v.rsplit('.').next().unwrap_or(v);
-        let typ = Regex::new(&format!(r"\b{letzter}\s*:\s*(?:&\s*(?:'\w+\s+)?(?:mut\s+)?)?(?:\[|Vec<)|\blet\s+(?:mut\s+)?{letzter}\s*(?::[^=]+)?=\s*(?:vec!\[|Vec::|\[)")).unwrap();
-        let sichtbar = zeilen.iter().any(|z| typ.is_match(z.0));
-        if alle > 0 && alle == index && v_alle == index && sichtbar {
+        // ob `v` sicher ein Vec, Slice oder Array ist, prüft `projekt()` mit dem Code-Versteher
+        if alle > 0 && alle == index && v_alle == index {
             let von = c[1].chars().count();
             let msg = format!("the loop variable `{i}` is only used to index `{v}`");
             out.push(meldung(path, (n, von + 4), (n, von + 4 + i.chars().count()), &msg, format!("consider using an iterator: `for <item> in &{v}`"), None));
@@ -83,73 +83,41 @@ fn range_loop(path: &str, zeilen: &[(&str, String, bool)], out: &mut Vec<Problem
     }
 }
 
-/// Was über die Typen im Projekt sichtbar ist: Name → geschriebene Typen (Felder, Parameter, `let x: T`,
-/// `fn name() -> T`, `let x = T::…`, `vec![…]`, `format!(…)`). Grob, aber reicht, um Fehlalarme auszusortieren.
-struct Typen(std::collections::HashMap<String, Vec<String>>);
-
-impl Typen {
-    fn neu(texte: &[(String, String)]) -> Typen {
-        static DEKL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b(\w+)\s*:\s*([^,;=(){}]+)").unwrap());
-        static FN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\bfn\s+(\w+)\s*(?:<[^>]*>)?\([^)]*\)\s*->\s*([^{;]+)").unwrap());
-        static LET: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"\blet\s+(?:mut\s+)?(\w+)\s*=\s*(vec!|format!|"|[A-Z]\w*(?:::|\s*\{)|[^;]*\.to_(?:string|owned)\(\)\s*;)"#).unwrap());
-        let mut m: std::collections::HashMap<String, Vec<String>> = std::collections::HashMap::new();
-        for (_, t) in texte {
-            for c in DEKL.captures_iter(t).chain(FN.captures_iter(t)) {
-                m.entry(c[1].to_owned()).or_default().push(c[2].trim().to_owned());
-            }
-            for c in LET.captures_iter(t) {
-                let typ = match &c[2] {
-                    "vec!" => "Vec",
-                    "\"" => "&str",
-                    x if x.starts_with("format!") || x.contains(".to_") => "String",
-                    x => x.trim_end_matches([':', '{', ' ']),
-                };
-                m.entry(c[1].to_owned()).or_default().push(typ.to_owned());
-            }
-        }
-        Typen(m)
-    }
-
-    /// Some(true): ein sichtbarer Typ passt, Some(false): Typen sichtbar, keiner passt, None: nichts bekannt
-    fn ist(&self, name: &str, passt: &[&str]) -> Option<bool> {
-        let typen = self.0.get(name)?;
-        Some(typen.iter().any(|t| passt.iter().any(|p| t.contains(p))))
-    }
-}
-
-/// Letzter Name vor `bis` in der Zeile: `self.rl.history.iter()` → `history`, `devices().into_iter()` → `devices`
-fn name_davor(zeile: &str, bis: usize) -> &str {
-    let davor = &zeile[..bis];
-    let davor = davor.trim_end_matches("()");
-    davor.rsplit(|z: char| !z.is_alphanumeric() && z != '_').next().unwrap_or("")
+/// Der sicher bekannte Typ hat einen dieser Köpfe (siehe `verstehen::Typ`)
+fn ist(t: Option<verstehen::Typ>, koepfe: &[&str]) -> bool {
+    t.is_some_and(|t| koepfe.contains(&t.kopf.as_str()))
 }
 
 /// Stil-Meldungen mit Blick aufs ganze Projekt prüfen: Typen stehen oft in einer anderen Datei.
-/// Lieber eine Meldung zu wenig als eine falsche. `texte`: (Pfad, Inhalt) aller .rs-Dateien.
+/// Regeln, die einen Typ brauchen, bleiben nur, wenn der eigene Code-Versteher den Typ sicher kennt.
+/// `texte`: (Pfad, Inhalt) aller .rs-Dateien.
 pub fn projekt(out: &mut Vec<Problem>, texte: &[(String, String)]) {
-    let typen = Typen::neu(texte);
-    const MIT_LEN: [&str; 11] = ["Vec", "[", "VecDeque", "HashMap", "HashSet", "BTreeMap", "BTreeSet", "LinkedList", "BinaryHeap", "IndexMap", "IndexSet"];
-    const NICHT_SLICE: [&str; 9] = ["VecDeque", "HashSet", "BTreeSet", "HashMap", "BTreeMap", "LinkedList", "BinaryHeap", "IndexMap", "IndexSet"];
+    let pj = verstehen::Projekt::neu(texte);
     out.retain(|p| {
-        let Some(zeile) = texte.iter().find(|(pfad, _)| *pfad == p.path).and_then(|(_, t)| t.lines().nth(p.line)) else { return true };
+        let Some((_, text)) = texte.iter().find(|(pfad, _)| *pfad == p.path) else { return true };
+        let Some(zeile) = text.lines().nth(p.line) else { return true };
+        let start: usize = text.split_inclusive('\n').take(p.line).map(str::len).sum();
         let byte = |zeichen: usize| zeile.char_indices().nth(zeichen).map_or(zeile.len(), |(b, _)| b);
         let (von, bis) = (byte(p.cols.start), byte(p.cols.end));
         let treffer = &zeile[von..bis.max(von)];
+        // Typ des Ausdrucks direkt vor Byte `b` der Zeile
+        let vor = |b: usize| pj.typ_vor(&p.path, start + b);
         match p.msg.as_str() {
-            // VecDeque & Co. haben kein `.to_vec()`
-            "called `iter().cloned().collect()` on a slice to create a `Vec`" => typen.ist(name_davor(zeile, von), &NICHT_SLICE) != Some(true),
+            // `.to_vec()` gibt es nur bei Slices, Arrays und Vec
+            "called `iter().cloned().collect()` on a slice to create a `Vec`" => ist(vor(von), &["Vec", "[]"]),
             // `.keys()`/`.into_keys()` gibt es nur bei Maps, nicht bei `Vec<(K, V)>`
-            m if m.starts_with("iterating on a map's") => typen.ist(name_davor(zeile, von), &["HashMap", "BTreeMap", "IndexMap"]) == Some(true),
+            m if m.starts_with("iterating on a map's") => ist(vor(von), &["HashMap", "BTreeMap"]),
             m if m.starts_with("you seem to want to iterate on a map's") => {
-                let name = treffer.split(" in ").nth(1).unwrap_or("").trim_start_matches('&').trim_end_matches(" {").trim_end_matches(".iter()");
-                typen.ist(name.rsplit('.').next().unwrap_or(name), &["HashMap", "BTreeMap", "IndexMap"]) == Some(true)
+                let Some(klammer) = zeile[von..].find(" {").map(|k| von + k) else { return false };
+                let ende = [".iter()", ".iter_mut()"].iter().find_map(|x| zeile[..klammer].strip_suffix(x)).map_or(klammer, str::len);
+                ist(vor(ende), &["HashMap", "BTreeMap"])
             }
             // `|x| x == y`: ob `contains(&y)` passt, hängt am Typ (`Vec<String>` gegen `&str` kompiliert nicht)
             "using `contains()` instead of `iter().any()` is more efficient" => treffer.contains("|&") || treffer.contains("| *") || treffer.contains("== &"),
             // Clippy meldet das nur bei Strings, `format!("{x}")` mit einer Zahl ist in Ordnung
             m if m.starts_with("useless use of `format!`: `format!(\"{") => {
                 let name = treffer.trim_start_matches("format!(\"").trim_start_matches(['{', '}', '"', ',', ' ']).trim_end_matches([')', '"', '}']);
-                typen.ist(name, &["String", "str"]) == Some(true)
+                ist(pj.typ_von(&p.path, name, start + von), &["String", "str"])
             }
             // nur direkt als Argument, nicht in einem `if … { format!(…) }` darin
             "`format!` in a `format!`-like macro args" => zeile[..bis].trim_end().strip_suffix("format!(").is_some_and(|d| d.trim_end().ends_with(',')),
@@ -160,18 +128,104 @@ pub fn projekt(out: &mut Vec<Problem>, texte: &[(String, String)]) {
             }
             m if m.starts_with("approximate value of") => genug_stellen(treffer, m),
             // `.len()` gibt es nur bei echten Sammlungen, nicht bei jedem Typ mit `.iter()`
-            m if m.starts_with("called `.iter().count()`") || m.starts_with("called `.into_iter().count()`") => typen.ist(name_davor(zeile, von), &MIT_LEN) == Some(true),
+            m if m.starts_with("called `.iter().count()`") || m.starts_with("called `.into_iter().count()`") => ist(vor(von), &SAMMLUNG),
             // `.get(n)` gibt es bei Vec, Slice und VecDeque, nicht bei jedem Typ mit `.iter()`
-            m if m.starts_with("called `.iter().nth()`") || m.starts_with("called `.iter_mut().nth()`") => typen.ist(name_davor(zeile, von), &["Vec", "[", "VecDeque"]) == Some(true),
-            "called `.bytes().nth()` on a `str`" => typen.ist(name_davor(zeile, von), &["str", "String"]) != Some(false),
-            // `a.append(&mut b)` gibt es nur bei Vec und VecDeque
-            // nur das Ziel prüfen: die Quelle kommt oft aus einem `match`-Muster, kurze Namen wie `x` stehen im Projekt mit vielen Typen
-            "use of `extend` instead of `append` for adding the full range of a second vector" => typen.ist(name_davor(zeile, von), &["Vec", "VecDeque"]) != Some(false),
-            // `.bytes()` von `io::Read` (Datei, Puffer …) liefert Ergebnisse, kein `.len()`
-            "using long and hard to read `.bytes().count()`" => typen.ist(name_davor(zeile, von), &["str", "String"]) != Some(false),
-            _ => true,
+            m if m.starts_with("called `.iter().nth()`") || m.starts_with("called `.iter_mut().nth()`") => ist(vor(von), &["Vec", "[]", "VecDeque"]),
+            // `.bytes()` von `io::Read` (Datei, Puffer …) liefert Ergebnisse, kein `.len()` und kein `.as_bytes()`
+            "called `.bytes().nth()` on a `str`" | "using long and hard to read `.bytes().count()`" => ist(vor(von), &["str", "String"]),
+            // `a.append(&mut b)` gibt es nur, wenn beide ein Vec sind
+            "use of `extend` instead of `append` for adding the full range of a second vector" => {
+                let quelle = zeile[von..].find(".drain(").map(|k| von + k);
+                ist(vor(von), &["Vec"]) && quelle.is_some_and(|q| ist(vor(q), &["Vec"]))
+            }
+            // `for i in 0..v.len()`: nur bei sicherem Vec, Slice oder Array
+            m if m.starts_with("the loop variable `") => {
+                let v = m.split('`').nth(3).unwrap_or("");
+                zeile.find(&format!("..{v}.len()")).is_some_and(|k| ist(vor(k + 2 + v.len()), &["Vec", "[]"]))
+            }
+            // `.map(|x| *x = 0).count()`: das `map` wirkt sehr wohl (Clippy meldet das auch nicht)
+            m if m.starts_with("this call to `map()` won't have an effect") => {
+                static WIRKUNG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[^=!<>]=[^=]|\(").unwrap());
+                let rumpf = treffer.trim_start_matches(".map(").split_once('|').and_then(|(_, r)| r.split_once('|')).map_or("", |(_, r)| r);
+                !WIRKUNG.is_match(rumpf.trim_end_matches(".count()").trim_end_matches(')'))
+            }
+            _ => empfaenger_passt(&pj, p, start, von, treffer),
         }
     });
+}
+
+const SAMMLUNG: [&str; 9] = ["Vec", "[]", "VecDeque", "HashMap", "HashSet", "BTreeMap", "BTreeSet", "LinkedList", "BinaryHeap"];
+const LEERBAR: [&str; 11] = ["Vec", "[]", "VecDeque", "HashMap", "HashSet", "BTreeMap", "BTreeSet", "LinkedList", "BinaryHeap", "str", "String"];
+const TEXT: [&str; 2] = ["str", "String"];
+const ZAHL: [&str; 16] = ["u8", "u16", "u32", "u64", "u128", "usize", "i8", "i16", "i32", "i64", "i128", "isize", "f32", "f64", "{ganz}", "{komma}"];
+const GANZ_ORD: [&str; 14] = ["u8", "u16", "u32", "u64", "u128", "usize", "i8", "i16", "i32", "i64", "i128", "isize", "{ganz}", "char"];
+const OHNE_VORZEICHEN: [&str; 6] = ["u8", "u16", "u32", "u64", "u128", "usize"];
+
+/// Eigene Stil-Regeln, deren Vorschlag nur bei bestimmten Typen stimmt: erlaubte Köpfe des Empfängers
+/// (siehe `verstehen::Typ`). None: die Regel braucht keinen Typ.
+fn bedarf(name: &str, treffer: &str) -> Option<&'static [&'static str]> {
+    Some(match name {
+        "len_zero" | "iter_skip_next" | "useless_conversion" => &LEERBAR,
+        "comparison_to_empty" | "cmp_owned" | "needless_as_bytes" | "trim_split_whitespace" | "chars_next_cmp" | "chars_last_cmp" | "needless_splitn" | "manual_split_once" | "manual_trim" | "single_char_pattern" | "case_sensitive_file_extension_comparisons" | "str_split_at_newline" => &TEXT,
+        "partialeq_to_none" | "option_as_ref_deref" | "option_map_or_none" => &["Option"],
+        "nonminimal_bool" if treffer.contains(".is_some()") || treffer.contains(".is_none()") => &["Option"],
+        "nonminimal_bool" if treffer.contains(".is_ok()") || treffer.contains(".is_err()") => &["Result"],
+        // `!(a < b)` → `a >= b` stimmt nur ohne NaN, also nicht bei Kommazahlen
+        "nonminimal_bool" if treffer.starts_with("!(") && treffer.contains(['<', '>']) => &GANZ_ORD,
+        "identity_op" | "erasing_op" | "modulo_one" | "neg_multiply" | "int_plus_one" | "manual_clamp" => &ZAHL,
+        "manual_ignore_case_cmp" => &["str", "String", "[]", "u8", "char"],
+        "drain_collect" if treffer.contains("::<Vec<_>>") => &["Vec"],
+        "drain_collect" => &[],
+        "manual_is_power_of_two" => &OHNE_VORZEICHEN,
+        "unwrap_or_default" | "unnecessary_map_or" | "bind_instead_of_map" | "unnecessary_lazy_evaluations" | "or_fun_call" | "and_then_identity" | "map_unwrap_or" | "expect_fun_call" => &["Option", "Result"],
+        "ok_expect" | "redundant_pattern_matching" | "map_err_ignore" => &["Result"],
+        "iter_nth_zero" | "filter_next" | "map_flatten" | "needless_collect" | "iter_skip_zero" | "filter_map_identity" | "flat_map_identity" | "suspicious_map" | "unnecessary_min_or_max" | "unnecessary_fold" | "option_filter_map" | "result_filter_map" | "filter_map_next" => &["Iterator"],
+        "search_is_some" => &["Iterator", "str", "String"],
+        "map_clone" | "map_identity" => &["Iterator", "Option", "Result"],
+        "single_char_add_str" | "format_push_string" | "redundant_as_str" => &["String"],
+        "is_digit_ascii_radix" | "to_digit_is_some" => &["char"],
+        "duration_subsec" => &["Duration"],
+        // `HashMap::iter` läuft nicht rückwärts
+        "double_ended_iterator_last" | "manual_next_back" => &["Vec", "[]", "VecDeque", "BTreeMap", "BTreeSet", "LinkedList", "str", "String"],
+        // VecDeque hat `.front()` statt `.first()` und kein `sort`
+        "unnecessary_sort_by" | "chunks_by_zero" | "get_first" | "naive_bytecount" => &["Vec", "[]"],
+        "get_unwrap" => &["Vec", "[]", "VecDeque", "HashMap", "BTreeMap"],
+        "vec_resize_to_zero" => &["Vec", "VecDeque"],
+        "verbose_file_reads" => &["File"],
+        _ => return None,
+    })
+}
+
+/// Meldung → (Lint, Muster) aller eigenen Regeln mit dieser Meldung, Muster wie in `analyse` übersetzt
+type Regeln = Vec<(&'static str, &'static str, Regex)>;
+
+fn regeln_zu(msg: &str) -> &'static [(&'static str, &'static str, Regex)] {
+    static KARTE: LazyLock<std::collections::HashMap<&'static str, Regeln>> = LazyLock::new(|| {
+        let mut m: std::collections::HashMap<&str, Regeln> = std::collections::HashMap::new();
+        for &(name, roh, en, ..) in crate::analyse::REGELN_ROH {
+            if let Ok(re) = Regex::new(&format!("^(?:{})", roh.replace('@', crate::analyse::AUSDRUCK))) {
+                m.entry(en).or_default().push((name, roh, re));
+            }
+        }
+        m
+    });
+    KARTE.get(msg).map_or(&[], Vec::as_slice)
+}
+
+/// Braucht die Regel hinter der Meldung einen bestimmten Typ, muss der Empfänger ihn sicher haben.
+/// Empfänger: bei `@`-Mustern Gruppe 1, bei `.methode(…)`-Mustern der Ausdruck direkt davor.
+fn empfaenger_passt(pj: &verstehen::Projekt, p: &Problem, start: usize, von: usize, treffer: &str) -> bool {
+    for (name, roh, re) in regeln_zu(&p.msg) {
+        let Some(koepfe) = bedarf(name, treffer) else { continue };
+        let Some(c) = re.captures(treffer) else { continue };
+        let ende = if roh.contains('@') { c.get(1).map(|g| von + g.end()) } else { roh.starts_with("\\.").then_some(von) };
+        let Some(e) = ende else { return true }; // ohne Empfänger (`if let Err(_) = …`) prüft schon der Compiler den Typ
+        let Some(typ) = pj.typ_vor(&p.path, start + e) else { return false };
+        // Methoden gehen durch Box/Rc/Arc durch; `mem::take` (drain_collect) nimmt dagegen den äußeren Typ
+        let stufen = if *name == "drain_collect" { vec![&typ] } else { typ.mit_deref() };
+        return stufen.iter().any(|t| koepfe.contains(&t.kopf.as_str()) || *name == "len_zero" && pj.hat_methode(t, "is_empty"));
+    }
+    true
 }
 
 /// Wie Clippy: so viele gültige Stellen (ohne führende Nullen) muss die Zahl haben, sonst ist sie kein Versuch der Konstante
@@ -181,29 +235,39 @@ fn genug_stellen(zahl: &str, msg: &str) -> bool {
     stellen >= mindestens
 }
 
-/// Erklärt eine Zeile wie `Wissen::zeile`, nimmt bei Methoden aber den Typ, der in der Datei steht:
+/// Erklärt eine Zeile wie `Wissen::zeile`, nimmt bei Methoden aber den Typ, den der Code-Versteher sicher kennt:
 /// `zahlen.insert(…)` mit `zahlen: HashMap<…>` ist `HashMap::insert`, nicht `Vec::insert`.
+/// Steht der Typ nicht sicher fest und gibt es die Methode bei mehreren Typen, wird nicht geraten.
+/// `line` muss ein Stück von `datei` sein, sonst ist die Stelle unbekannt.
 pub fn zeile(w: &crate::analyse::Wissen, line: &str, datei: &str) -> Vec<crate::analyse::Hinweis> {
     let mut hs = w.zeile(line);
     if !hs.iter().any(|h| h.code.starts_with('.')) {
         return hs;
     }
-    // shortcut: Typen nur für den zuletzt gefragten Text gemerkt (Zeiger + Länge), reicht, weil die GUI pro Bild dieselbe Datei fragt
-    static MERK: LazyLock<std::sync::Mutex<Option<(usize, usize, Typen)>>> = LazyLock::new(|| std::sync::Mutex::new(None));
+    // shortcut: nur die zuletzt gefragte Datei gemerkt (Zeiger + Länge), reicht, weil die GUI pro Bild dieselbe Datei fragt
+    static MERK: LazyLock<std::sync::Mutex<Option<(usize, usize, verstehen::Projekt)>>> = LazyLock::new(|| std::sync::Mutex::new(None));
     let mut merk = MERK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let schluessel = (datei.as_ptr() as usize, datei.len());
     if merk.as_ref().map(|m| (m.0, m.1)) != Some(schluessel) {
-        *merk = Some((schluessel.0, schluessel.1, Typen::neu(&[(String::new(), datei.to_owned())])));
+        *merk = Some((schluessel.0, schluessel.1, verstehen::Projekt::neu(&[(String::new(), datei.to_owned())])));
     }
-    let typen = &merk.as_ref().unwrap().2;
+    let pj = &merk.as_ref().unwrap().2;
+    let versatz = (line.as_ptr() as usize).checked_sub(datei.as_ptr() as usize).filter(|&v| v + line.len() <= datei.len());
     for h in &mut hs {
         let Some(name) = h.code.strip_prefix('.').and_then(|c| c.strip_suffix("()")) else { continue };
-        let Some(pos) = line.find(&format!(".{name}(")) else { continue };
-        let Some(geschrieben) = typen.0.get(name_davor(line, pos)) else { continue };
-        if let Some((k, wirkung, kat)) = geschrieben.iter().flat_map(|t| kandidaten(t)).find_map(|k| w.methode_von(name, &k).map(|(a, b)| (k, a, b))) {
+        let typ = versatz.zip(line.find(&format!(".{name}("))).and_then(|(v, pos)| pj.typ_vor("", v + pos)).filter(verstehen::Typ::aus_std);
+        let treffer = typ.as_ref().and_then(|t| kandidaten(&t.text).into_iter().find_map(|k| w.methode_von(name, &k).map(|(a, b)| (k, a, b))));
+        if let Some((k, wirkung, kat)) = treffer {
             // die Atomic-Texte in der Datenbank kommen von AtomicBool
             h.text = if k == "Atomic" { wirkung.replace("das bool", "den Atomic-Wert").replace("dem bool", "dem Atomic-Wert") } else { wirkung.to_owned() };
             h.kategorie = kat.to_owned();
+            continue;
+        }
+        let typen = w.methoden_typen(name);
+        if typen.len() > 1 {
+            let liste = typen.iter().take(3).copied().collect::<Vec<_>>().join(", ");
+            let mehr = if typen.len() > 3 { ", …" } else { "" };
+            h.text = format!("gibt es bei mehreren Typen ({liste}{mehr}), welcher hier gemeint ist, steht nicht sicher fest");
         }
     }
     hs
@@ -343,8 +407,8 @@ mod tests {
 
     #[test]
     fn kein_to_vec_bei_vecdeque() {
-        let haupt = "fn f(rl: &Rl) {\n    let a = rl.history.iter().cloned().collect::<Vec<_>>();\n    let b = v.iter().cloned().collect::<Vec<_>>();\n}\n";
-        let typen = "pub struct Rl {\n    pub history: VecDeque<u8>,\n}\n";
+        let haupt = "fn f(rl: &Rl, v: &[u8]) {\n    let a = rl.history.iter().cloned().collect::<Vec<_>>();\n    let b = v.iter().cloned().collect::<Vec<_>>();\n}\n";
+        let typen = "use std::collections::VecDeque;\npub struct Rl {\n    pub history: VecDeque<u8>,\n}\n";
         let mut out = crate::analyse::stil("src/main.rs", haupt);
         let vorher = out.iter().filter(|p| p.msg.contains("iter().cloned()")).count();
         projekt(&mut out, &[("src/main.rs".into(), haupt.into()), ("src/http.rs".into(), typen.into())]);
@@ -381,7 +445,7 @@ mod tests {
         // into_keys() gibt es nur bei Maps: `devices()` liefert hier einen Vec von Paaren
         let paare = "fn f() -> Vec<String> {\n    devices().into_iter().map(|(n, _)| n).collect()\n}\n";
         assert!(!hat(paare, "fn devices() -> Vec<(String, u8)> {\n    Vec::new()\n}\n", "map's keys"));
-        assert!(hat(paare, "fn devices() -> HashMap<String, u8> {\n    HashMap::new()\n}\n", "map's keys"));
+        assert!(hat(paare, "use std::collections::HashMap;\nfn devices() -> HashMap<String, u8> {\n    HashMap::new()\n}\n", "map's keys"));
         // .iter().count() → .len() nur bei sichtbaren Sammlungen
         assert!(hat("fn f(v: &[u8]) {\n    let n = v.iter().count();\n}\n", "", "iter().count()"));
         assert!(!hat("fn f(baum: &Baum) {\n    let n = baum.iter().count();\n}\n", "", "iter().count()"));
@@ -392,6 +456,40 @@ mod tests {
         assert!(hat("fn f(mut a: Vec<u8>, mut b: Vec<u8>) {\n    a.extend(b.drain(..));\n}\n", "", "instead of `append`"));
         assert!(!hat("fn f(mut a: HashSet<u8>, mut b: Vec<u8>) {\n    a.extend(b.drain(..));\n}\n", "", "instead of `append`"));
         assert!(!hat("fn f(m: &serde_json::Map<String, Value>) {\n    for (_, x) in m {\n        g(x);\n    }\n}\n", "", "map's values"));
+    }
+
+    #[test]
+    fn regeln_nur_beim_passenden_typ() {
+        let hat = |haupt: &str, msg: &str| nach_filter(haupt, "").iter().any(|m| m.contains(msg));
+        // `.get(0)` → `.first()`: nur bei Vec und Slice
+        assert!(hat("fn f(v: &[u8]) {\n    let a = v.get(0);\n}\n", "first element"));
+        assert!(!hat("use std::collections::HashMap;\nfn f(m: HashMap<u8, u8>) {\n    let a = m.get(0);\n}\n", "first element"));
+        assert!(!hat("fn f(m: Ding) {\n    let a = m.get(0);\n}\n", "first element"));
+        // `.len() == 0` → `.is_empty()`: eigener Typ hat vielleicht kein is_empty
+        assert!(hat("fn f(s: &str) -> bool {\n    s.len() == 0\n}\n", "length comparison"));
+        assert!(!hat("fn f(b: &Baum) -> bool {\n    b.len() == 0\n}\n", "length comparison"));
+        // `.is_power_of_two()` gibt es nur ohne Vorzeichen
+        assert!(hat("fn f(x: u32) -> bool {\n    x.count_ones() == 1\n}\n", "is_power_of_two"));
+        assert!(!hat("fn f(x: i32) -> bool {\n    x.count_ones() == 1\n}\n", "is_power_of_two"));
+        // Iterator-Ketten: nur, wenn sicher ein Iterator davor steht
+        assert!(hat("fn f(v: Vec<u8>) {\n    let a = v.iter().filter(|x| **x > 1).next();\n}\n", "filter(..).next()"));
+        assert!(!hat("fn f(v: Ding) {\n    let a = v.filter(|x| *x > 1).next();\n}\n", "filter(..).next()"));
+        // `!(a < b)` → `a >= b` nicht bei Kommazahlen (NaN)
+        assert!(!hat("fn f(a: f64, b: f64) -> bool {\n    !(a < b)\n}\n", "can be simplified"));
+        assert!(hat("fn f(a: u8, b: u8) -> bool {\n    !(a < b)\n}\n", "can be simplified"));
+        assert!(!hat("fn f(v: &mut Vec<u8>) {\n    v.iter_mut().map(|x| *x = 0).count();\n}\n", "won't have an effect"));
+        assert!(hat("fn f(v: &mut Vec<u8>) {\n    let n = v.iter().map(|x| x + 1).count();\n}\n", "won't have an effect"));
+        // Regel ohne Empfänger: bleibt
+        assert!(hat("fn f() {\n    if let Err(_) = g() {\n    }\n}\n", "redundant pattern matching"));
+        // durch Arc hindurch, und eigener Typ mit `is_empty`
+        assert!(hat("use std::sync::Arc;\nfn f(v: Arc<Vec<u8>>) -> bool {\n    v.len() == 0\n}\n", "length comparison"));
+        assert!(hat("struct P;\nimpl P {\n    fn len(&self) -> usize { 0 }\n    fn is_empty(&self) -> bool { true }\n}\nfn f(p: &P) -> bool {\n    p.len() == 0\n}\n", "length comparison"));
+        assert!(!hat("struct P;\nimpl P {\n    fn len(&self) -> usize { 0 }\n}\nfn f(p: &P) -> bool {\n    p.len() == 0\n}\n", "length comparison"));
+        // Konstante als Empfänger
+        assert!(hat("const N: usize = 8;\nfn f() -> usize {\n    1 * N\n}\n", "no effect"));
+        // `x + 0`: Zahl sicher
+        assert!(hat("fn f() {\n    let a = 5;\n    let b = a + 0;\n}\n", "no effect"));
+        assert!(!hat("fn f(a: Punkt) {\n    let b = a + 0;\n}\n", "no effect"));
     }
 
     #[test]
@@ -409,6 +507,14 @@ mod tests {
         assert_eq!(bei("push").map(|(n, t)| (n, t.starts_with(".push(): "))), Some((2, true)));
         assert_eq!(bei("main"), Some((0, "fn main: definiert die Funktion `main`".to_owned())));
         assert!(bei("1);").is_none(), "Zahlen erklärt man nicht");
+        // Typ unbekannt, `push` gibt es bei Vec und BinaryHeap: nicht raten
+        let datei = "fn main() {\n    let mut v = hole();\n    v.push(1);\n}\n";
+        let (_, text) = wort_erklaerung(&w, datei, datei[..datei.find("push").unwrap()].chars().count() + 1).unwrap();
+        assert!(text.contains("nicht sicher") && text.contains("Vec") && text.contains("BinaryHeap"), "{text}");
+        // sicher ein BinaryHeap: dessen Text
+        let datei = "use std::collections::BinaryHeap;\nfn main(h: &mut BinaryHeap<u8>) {\n    h.push(1);\n}\n";
+        let (_, text) = wort_erklaerung(&w, datei, datei[..datei.find("push").unwrap()].chars().count() + 1).unwrap();
+        assert_eq!(text, ".push(): fügt Element hinzu");
     }
 
     #[test]
@@ -454,16 +560,19 @@ mod tests {
 
     #[test]
     fn schleife_nur_zum_indizieren() {
-        let m = |t: &str| crate::analyse::stil("a.rs", t).into_iter().filter(|p| p.msg.contains("only used to index")).count();
+        let m = |t: &str| nach_filter(t, "").iter().filter(|p| p.contains("only used to index")).count();
         assert_eq!(m("fn f(v: &[i32]) {\n    for i in 0..v.len() {\n        s += v[i];\n    }\n}"), 1);
         // `i` oder `v` auch anders benutzt, oder anderes Array: keine Meldung
         assert_eq!(m("fn f(v: &[i32]) {\n    for i in 0..v.len() {\n        println!(\"{}\", i);\n        s += v[i];\n    }\n}"), 0);
         assert_eq!(m("fn f(v: &[i32]) {\n    for i in 0..v.len() {\n        s += w[i];\n    }\n}"), 0);
         assert_eq!(m("fn f(v: &mut Vec<i32>) {\n    for i in 0..v.len() {\n        v.push(v[i]);\n    }\n}"), 0);
-        assert_eq!(m("struct S {\n    v: Vec<u8>,\n}\nfn f(&self) {\n    for i in 0..self.v.len() {\n        s += self.v[i];\n    }\n}"), 1);
+        assert_eq!(m("struct S {\n    v: Vec<u8>,\n}\nimpl S {\n    fn f(&self) {\n        for i in 0..self.v.len() {\n            s += self.v[i];\n        }\n    }\n}"), 1);
         assert_eq!(m("fn f() {\n    let mut v = vec![1, 2];\n    for i in 0..v.len() {\n        v[i] += 1;\n    }\n}"), 1);
-        // eigener Typ (z. B. indexmap::Slice): Typ unbekannt, keine Meldung
+        // eigener Typ (z. B. indexmap::Slice) oder unbekannter Typ: keine Meldung
         assert_eq!(m("fn f(slice: &mut Slice<i32, i32>) {\n    for i in 0..slice.len() {\n        slice[i] += 1;\n    }\n}"), 0);
+        assert_eq!(m("fn f<T>(v: T) {\n    for i in 0..v.len() {\n        s += v[i];\n    }\n}"), 0);
+        // `self` außerhalb eines `impl`: Typ unbekannt
+        assert_eq!(m("struct S {\n    v: Vec<u8>,\n}\nfn f(&self) {\n    for i in 0..self.v.len() {\n        s += self.v[i];\n    }\n}"), 0);
         assert_eq!(crate::analyse::deutsch("the loop variable `i` is only used to index `v`").unwrap(), "Die Schleife zählt `i` nur, um `v` durchzugehen: direkt über die Elemente laufen");
     }
 }
