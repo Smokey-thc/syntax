@@ -1,108 +1,107 @@
 <p align="center">
-  <img src="website/favicon.svg" width="96" alt="Syntax-Logo">
+  <img src="website/favicon.svg" width="96" alt="Syntax logo">
 </p>
 
 <h1 align="center">Syntax</h1>
 
 <p align="center">
-  <b>Der Code-Editor, der Fehler findet und deinen Code erklärt. Ganz ohne KI.</b><br>
-  Zuerst für Rust, bald für Python, JavaScript und C#.
+  <b>The code editor that finds your mistakes and explains your code. No AI involved.</b><br>
+  Rust first, Python, JavaScript and C# later.
 </p>
 
 <p align="center">
-  <a href="https://syntax-editor.app">syntax-editor.app</a>
+  <a href="https://syntax-editor.app">syntax-editor.app</a> · <a href="README.de.md">Deutsch</a>
 </p>
 
 ---
 
-## Was ist Syntax?
+## What is Syntax?
 
-Syntax ist ein schlichter, schneller Editor für Rust, gebaut mit [egui](https://github.com/emilk/egui). Er prüft deinen Code bei jedem Speichern und zeigt jeden Fehler genau dort, wo er passiert ist: Die Zeile wird rot, und daneben steht auf Deutsch, was falsch ist und wie du es behebst.
+Syntax is a simple, fast editor for Rust, built with [egui](https://github.com/emilk/egui). It checks your code every time you save and shows each problem right where it happens: the line turns red, and next to it you see what is wrong and how to fix it.
 
-Der eingebaute Analysierer erklärt dir außerdem, was eine Zeile oder ein ganzer Block tut. Das macht er nicht mit KI, sondern mit einer Wissens-Datenbank von über 2800 Funktionen und Methoden aus der Rust-Standardbibliothek. Darum gibt er immer dieselbe nachvollziehbare Antwort.
+The built-in analyzer also explains what a line or a whole block does. It does not use AI for that, but a knowledge base of more than 2800 functions and methods from the Rust standard library. That is why it always gives the same, traceable answer.
 
-## Funktionen
+> The interface and `syntax-check` work in English and German. The analyzer's explanations and the translated error messages are German for now.
 
-**Fehler finden und beheben**
-- Fehler und Warnungen direkt in der Zeile, rot oder gelb hinterlegt, mit Lösungsvorschlag
-- Fehlermeldungen von Rust und Clippy ins Deutsche übersetzt, z. B. „Variable `Name` sollte klein_mit_unterstrich heißen“
-- 🔧 **Beheben** per Klick: Syntax setzt die Korrektur von Rust selbst ein, Umbenennungen gelten für die ganze Datei
-- Fehler über mehrere Zeilen werden komplett markiert
-- Merkt sofort, wenn Dateien von außen geändert werden (z. B. von einer KI), lädt sie neu und prüft erneut
+## Features
 
-**Code verstehen**
-- Graue Erklär-Hinweise hinter der aktuellen Zeile. Die landen nie in deiner Datei.
-- Block-Zusammenfassung in einem Satz: „Dieser Block liest Dateien, gibt etwas aus …“
-- Autovervollständigung aus der Datenbank: `.pu` → `.push()` mit Erklärung
-- Compilerfehler mit Code (z. B. `E0382`) bekommen eine deutsche Erklärung dazu, im Editor und in `syntax-check`
+**Find and fix problems**
+- Errors and warnings right in the line, highlighted red or yellow, with a suggested fix
+- 🔧 **Fix** with one click: Syntax applies Rust's own correction, renames apply to the whole file
+- **Fix all** fixes every safe problem at once
+- Problems spanning several lines are marked completely
+- Notices right away when files change on disk (for example by an AI), reloads them and checks again; files deleted outside the editor disappear from the file tree and tabs
+
+**Understand your code**
+- Grey hints after the current line. They never end up in your file.
+- Hover a method to see what it does, matched to the type in your code (`HashMap::insert` instead of `Vec::insert`)
+- A one-sentence summary for a block: "This block reads files, prints something …"
+- Autocomplete from the knowledge base: `.pu` → `.push()` with an explanation, pick with the keyboard or the mouse
+- Compiler errors with a code (like `E0382`) come with an explanation, in the editor and in `syntax-check`
 
 **Editor**
-- Neue Dateien werden automatisch `.rs`, direkt im Dateibaum benannt
-- `cargo check` oder Clippy beim Speichern, F5 startet das Programm
-- Git: Änderungen ansehen, bereitstellen, committen, Push und Pull
-- 21 Farbschemas, eigene Code- und Oberflächen-Schrift, alle Tastenkürzel änderbar
-- Oberfläche auf Deutsch oder Englisch
+- New files become `.rs` automatically and are named right in the file tree
+- Brackets and quotes close themselves: `()`, `[]`, `{}`, `""`
+- `cargo check` or Clippy on save, F5 runs the program
+- Git: view changes, stage, commit, push and pull
+- 21 color themes, your own code and UI font, every shortcut can be changed
+- Interface in English or German
 
-## Für KI-Assistenten: `syntax-check`
+## For AI assistants: `syntax-check`
 
-Jedes KI-Modell, das Befehle ausführen kann, nutzt Syntax mit einem Befehl. Die KI muss keine Fehler mehr suchen: Syntax findet sie, sagt die Lösung und zeigt die betroffene Codezeile. Die KI repariert nur noch. Das spart viele Tokens.
-
-```text
-> syntax-check
-src/main.rs:6:9 Warnung: Das `mut` ist hier unnötig | Lösung: `mut` löschen
-    let mut Name = 5;
-src/main.rs:1:4 Warnung: Funktion `Rechnen` sollte klein_mit_unterstrich heißen | Lösung: so schreiben: `rechnen`
-    fn Rechnen(zahl: i32) -> i32 {
-0 Fehler, 2 Warnungen.
-```
-
-Für denselben Code gibt der Compiler roh 26 Zeilen aus, `syntax-check` nur das Nötige.
+Any AI model that can run commands can use Syntax with a single command. The AI no longer has to search for problems: Syntax finds them, gives the fix and shows the affected line. The AI only does the repair. That saves a lot of tokens.
 
 ```text
-syntax-check [ordner] [--fix] [--en] [--clippy]
-
---fix      sichere Korrekturen selbst einsetzen, danach nur zeigen, was übrig ist
---en       Original-Meldungen auf Englisch
---clippy   zusätzlich Clippy nutzen (muss installiert sein)
+> syntax-check --en
+src/main.rs:10:21 error: mismatched types | fix: expected `i32`, found `&str`
+    let zahl: i32 = "5";
+src/main.rs:7:9 warning: the loop variable `i` is only used to index `v` | fix: consider using an iterator: `for <item> in &v`
+    for i in 0..v.len() {
+1 error, 1 warning.
 ```
 
-Exit-Code: `0` keine Fehler, `1` Fehler gefunden, `2` Prüfen ging nicht.
-
-**Code erklären lassen**, statt dass die KI Doku liest:
+For the same kind of code the raw compiler output is several times longer; `syntax-check` prints only what is needed.
 
 ```text
-> syntax-check --erklaer src/main.rs:4
-src/main.rs:4  let text = fs::read_to_string("notizen.txt")?;
-    let text: legt die Variable `text` an
-    fs::read_to_string: Liest Dateiinhalt als String
-    ?: gibt einen Fehler sofort an den Aufrufer weiter, sonst geht es mit dem Wert weiter
-    "notizen.txt": Pfad: notizen.txt
+syntax-check [folder] [--fix] [--en] [--clippy]
+
+--fix      apply safe fixes itself, then show only what is left
+--en       original messages in English (default: German)
+--clippy   also run Clippy (must be installed)
 ```
 
-Mit `datei:von-bis` kommt dazu ein Satz, was der ganze Block tut.
+Exit code: `0` no errors, `1` errors found, `2` checking failed.
 
-**So bringst du es deiner KI bei**, z. B. in `AGENTS.md`:
+**Let it explain code** instead of having the AI read documentation:
 
 ```text
-Prüfe Rust-Code mit syntax-check. Such Fehler nicht selbst und lies keine
-Dateien zur Fehlersuche. Behebe nur die gemeldeten Zeilen und starte
-syntax-check erneut, bis "Keine Probleme." kommt.
+syntax-check --erklaer src/main.rs:4
 ```
 
-## Selbst bauen
+With `file:from-to` you also get one sentence about what the whole block does. These explanations are German for now.
 
-Du brauchst nur [Rust](https://rustup.rs). Clippy ist nicht nötig: Syntax prüft selbst **480 Stil-Regeln zu 272 Lints** von Clippy und Rust, auch über mehrere Zeilen, die meisten mit Korrektur per Klick: `.len() == 0` → `.is_empty()`, `== true`, `== None`, `if … { true } else { false }`, `.filter(…).next()` → `.find(…)`, `x + 0`, `x * -1` → `-x`, `std::u32::MAX` → `u32::MAX`, `3.14` → `PI`, `.unwrap_or_else(|| 0)` → `.unwrap_or(0)`, `.and_then(|x| Some(…))` → `.map(…)`, `match x { A => true, _ => false }` → `matches!`, `c >= 'a' && c <= 'z'` → `.is_ascii_lowercase()`, `println!("{}", x)` → `println!("{x}")`, `#[cfg(linux)]` → `#[cfg(target_os = "linux")]`, unnötiges `return`, `&String`/`&Vec` als Parameter, `let t = a; a = b; b = t;` → `std::mem::swap`, `let x; x = 5;` → `let x = 5;` und vieles mehr. Code mit `#[allow(clippy::…)]`, Makro-Code und der Rumpf von `macro_rules!` bleiben in Ruhe. Wer Clippy installiert hat, kann es in den Einstellungen zuschalten.
+**How to teach your AI**, for example in `AGENTS.md`:
 
-Die Gruppen sind dieselben wie im aktuellen Clippy. **Standard** ist immer an. **Streng** (`clippy::pedantic`), **Nursery** (`clippy::nursery`, noch nicht ausgereift) und **Einschränkungen** (`clippy::restriction`, z. B. „kein `unwrap()`“, „kein `println!`“) schaltest du in der `Cargo.toml` zu, genau wie bei Clippy:
+```text
+Check Rust code with `syntax-check --en`. Don't search for errors yourself and
+don't read files to find them. Fix only the reported lines and run
+syntax-check again until "No problems." appears.
+```
+
+## Build it yourself
+
+All you need is [Rust](https://rustup.rs). Clippy is not required: Syntax checks **480 style rules for 272 lints** from Clippy and Rust on its own, across multiple lines too, most of them with a one-click fix: `.len() == 0` → `.is_empty()`, `== true`, `== None`, `if … { true } else { false }`, `.filter(…).next()` → `.find(…)`, `x + 0`, `x * -1` → `-x`, `std::u32::MAX` → `u32::MAX`, `3.14` → `PI`, `.unwrap_or_else(|| 0)` → `.unwrap_or(0)`, `.and_then(|x| Some(…))` → `.map(…)`, `match x { A => true, _ => false }` → `matches!`, `c >= 'a' && c <= 'z'` → `.is_ascii_lowercase()`, `println!("{}", x)` → `println!("{x}")`, `#[cfg(linux)]` → `#[cfg(target_os = "linux")]`, needless `return`, `&String`/`&Vec` as parameters, `let t = a; a = b; b = t;` → `std::mem::swap`, `let x; x = 5;` → `let x = 5;` and much more. Code with `#[allow(clippy::…)]`, macro-generated code and the body of `macro_rules!` are left alone. If you have Clippy installed, you can turn it on in the settings.
+
+The groups are the same as in current Clippy. **Default** is always on. **Pedantic** (`clippy::pedantic`), **Nursery** (`clippy::nursery`, not fully mature yet) and **Restriction** (`clippy::restriction`, e.g. "no `unwrap()`", "no `println!`") are turned on in `Cargo.toml`, just like with Clippy:
 
 ```toml
 [lints.clippy]
-pedantic = "warn"      # alle strengen Regeln
-unwrap_used = "warn"   # einzelne Einschränkung
-len_zero = "allow"     # eine Regel ausschalten
+pedantic = "warn"      # all strict rules
+unwrap_used = "warn"   # a single restriction
+len_zero = "allow"     # turn one rule off
 ```
 
-`#![warn(clippy::…)]` und `#![allow(clippy::…)]` gehen auch: in `src/main.rs`/`src/lib.rs` für das ganze Projekt, oben in einer anderen Datei nur für diese Datei. Steht in der `Cargo.toml` eine `rust-version`, schlägt Syntax wie Clippy nichts vor, was es in dieser Rust-Version noch nicht gibt (z. B. `.is_some_and()` erst ab 1.70). Regeln, die sich widersprechen (`0u8` ↔ `0_u8`), schweigen, wenn beide nur über `restriction` an sind.
+`#![warn(clippy::…)]` and `#![allow(clippy::…)]` work too: in `src/main.rs`/`src/lib.rs` for the whole project, at the top of any other file for just that file. If `Cargo.toml` has a `rust-version`, Syntax, like Clippy, suggests nothing that doesn't exist in that Rust version yet (e.g. `.is_some_and()` only from 1.70). Rules that contradict each other (`0u8` ↔ `0_u8`) stay quiet when both are only enabled through `restriction`.
 
 ```sh
 git clone https://github.com/Smokey-thc/syntax.git
@@ -110,65 +109,67 @@ cd syntax
 cargo build --release
 ```
 
-Danach liegen `syntax.exe` (der Editor) und `syntax-check.exe` in `target/release`.
+Afterwards `syntax.exe` (the editor) and `syntax-check.exe` are in `target/release`.
 
-Der Analysierer liest seine Datenbank (`methoden.json`, `syntax.json` und `index.json` mit den Fehlercode-Notizen daneben) aus `Dokumente\Rust Wissen Vault\_daten`. Den Ordner kannst du unter **Einstellungen › Analyse** ändern. Ohne Datenbank funktioniert alles außer den Erklärungen und der Autovervollständigung.
+The analyzer reads its knowledge base (`methoden.json`, `syntax.json` and `index.json` with the error code notes next to it) from `Documents\Rust Wissen Vault\_daten`. You can change the folder under **Settings › Analysis**. Without the knowledge base everything works except the explanations and autocomplete.
 
-## Aufbau
+## Layout
 
-| Datei | Inhalt |
+| File | Contents |
 |---|---|
-| `src/main.rs` | Oberfläche: Editor, Seitenleisten, Einstellungen, Themes |
-| `src/backend.rs` | Dateien, Terminal, `cargo check`, Git, Korrekturen, Ordner-Wächter |
-| `src/analyse.rs` | Analysierer: Zeilen erklären, Meldungen übersetzen, Vorschläge |
-| `src/neu.rs` | Neue Funktionen; ohne die Datei baut Syntax den alten Stand (`build.rs`) |
-| `src/bin/syntax-check.rs` | Die kurze Fehlerliste für Menschen und KI |
-| `website/` | Die Seite auf syntax-editor.app |
+| `src/main.rs` | Interface: editor, sidebars, settings, themes |
+| `src/backend.rs` | Files, terminal, `cargo check`, Git, fixes, folder watcher |
+| `src/analyse.rs` | Analyzer: explain lines, translate messages, suggestions |
+| `src/neu.rs` | Newest features; without this file Syntax builds the previous version (`build.rs`) |
+| `src/bin/syntax-check.rs` | The short problem list for people and AI |
+| `website/` | The site at syntax-editor.app |
 
 ## Roadmap
 
-**Fertig**
-- [x] Editor mit Fehleranzeige in der Zeile und deutschen Meldungen
-- [x] Analysierer mit Wissens-Datenbank, Erklär-Hinweise, Block-Zusammenfassung
-- [x] Deutsche Erklärungen zu über 500 Fehlercodes aus dem Rust-Wissen-Vault
-- [x] `syntax-check` für KI-Assistenten, mit `--fix` und `--erklaer datei:zeile`
-- [x] Schlüsselwort-Erklärungen komplett auf Deutsch (`for`, `let`, `fn` …)
-- [x] Eigene Stil-Prüfung mit 480 Regeln zu 272 Lints, auch über mehrere Zeilen, mit den Gruppen Standard/Streng/Nursery/Einschränkungen wie bei Clippy, inklusive `rust-version`. Clippy ist nicht mehr nötig
-- [x] `--fix` repariert in mehreren Runden, der Code läuft danach unverändert weiter
-- [x] Beheben per Klick, Neuladen bei Änderungen, Autovervollständigung
-- [x] Einstellungen mit Farbschemas, Schriften, Tastenkürzeln, Sprache und GitHub
-- [x] Website auf [syntax-editor.app](https://syntax-editor.app), mit Kategorie-Tabs auf dem Handy
-- [x] Quellcode auf GitHub, Lizenz: nutzen ja, verkaufen nein
-- [x] Stil-Regeln mit Typwissen: Vorschläge wie `.iter().count()` → `.len()` nur, wo der Typ in der Datei passt
-- [x] Methoden-Erklärungen passend zum Typ (`HashMap::insert` statt `Vec::insert`)
-- [x] Erklärung beim Drüberfahren mit der Maus
-- [x] Vorschläge auch mit der Maus auswählen
-- [x] Klammern und Anführungszeichen schließen sich automatisch (`()`, `[]`, `{}`, `""`)
-- [x] Außerhalb gelöschte Dateien verschwinden aus Dateibaum und Tabs
-- [x] Beheben für `let x: i32 = "5"` und Tipp bei Methode als Funktion
+**Done**
+- [x] Editor with problems shown in the line and translated messages
+- [x] Analyzer with a knowledge base, explanation hints, block summaries
+- [x] Explanations for more than 500 error codes from the Rust knowledge vault
+- [x] `syntax-check` for AI assistants, with `--fix` and `--erklaer file:line`
+- [x] Keyword explanations (`for`, `let`, `fn` …)
+- [x] Own style checker with 480 rules for 272 lints, across multiple lines too, with the groups Default/Pedantic/Nursery/Restriction like Clippy, including `rust-version`. Clippy is no longer needed
+- [x] `--fix` repairs in several rounds, the code still runs the same afterwards
+- [x] One-click fixes, reloading on changes, autocomplete
+- [x] Settings with color themes, fonts, shortcuts, language and GitHub
+- [x] Website at [syntax-editor.app](https://syntax-editor.app), with category tabs on phones
+- [x] Source code on GitHub, license: use yes, sell no
+- [x] Type-aware style rules: suggestions like `.iter().count()` → `.len()` only where the type in the file fits
+- [x] Method explanations matched to the type (`HashMap::insert` instead of `Vec::insert`)
+- [x] Explanation when hovering with the mouse
+- [x] Pick suggestions with the mouse
+- [x] Brackets and quotes close automatically (`()`, `[]`, `{}`, `""`)
+- [x] Files deleted outside the editor disappear from the file tree and tabs
+- [x] Fix for `let x: i32 = "5"` and a hint when a method is called like a function
 
-**Als Nächstes**
-- [ ] Datenbank-Texte schärfen, z. B. `.is_empty()` passend zum Typ statt immer „Vector“
-- [ ] `cargo fmt` beim Speichern und ein Test-Knopf für `cargo test`
-- [ ] Umbenennen über mehrere Dateien hinweg
+**Next**
+- [ ] Exact types instead of name-based guessing (Clippy and rust-analyzer), so every hint is certain
+- [ ] Sharper knowledge base texts, e.g. `.is_empty()` matched to the type instead of always "Vector"
+- [ ] English explanations in the analyzer
+- [ ] `cargo fmt` on save and a test button for `cargo test`
+- [ ] Rename across multiple files
 
-**Später**
-- [ ] Datenbank vom Server laden: `api.syntax-editor.app`
-- [ ] Plugin-Store auf `plugins.syntax-editor.app`
-- [ ] Unterstützung für **Python**, **JavaScript** und **C#**
-- [ ] Download und Updates über die Website
-- [ ] Impressum und Datenschutz für die Website
+**Later**
+- [ ] Load the knowledge base from a server: `api.syntax-editor.app`
+- [ ] Plugin store at `plugins.syntax-editor.app`
+- [ ] Support for **Python**, **JavaScript** and **C#**
+- [ ] Download and updates through the website
+- [ ] Legal notice and privacy policy for the website
 
-## Mitgemacht
+## Credits
 
-Die Idee zu Syntax ist zusammen mit [@RaZeNMaster](https://github.com/RaZeNMaster) entstanden. Er baut damit sein eigenes Projekt, und das hier ist meins.
+The idea for Syntax came up together with [@RaZeNMaster](https://github.com/RaZeNMaster). He builds his own project with it, and this one is mine.
 
-## Lizenz
+## License
 
-Syntax steht unter der [PolyForm Noncommercial License 1.0.0](LICENSE.md).
+Syntax is licensed under the [PolyForm Noncommercial License 1.0.0](LICENSE.md).
 
-- ✅ **Erlaubt:** Syntax kostenlos nutzen, den Code lesen, ändern und weitergeben, für private Projekte, zum Lernen, an Schulen und Unis und in gemeinnützigen Organisationen
-- ❌ **Nicht erlaubt:** Syntax oder Teile davon kommerziell nutzen, also verkaufen, in bezahlte Produkte einbauen oder in einer Firma für Geld damit arbeiten
-- Wer Syntax weitergibt, muss die Lizenz und den Copyright-Hinweis mitgeben
+- ✅ **Allowed:** use Syntax for free, read, change and share the code, for private projects, for learning, at schools and universities and in non-profit organizations
+- ❌ **Not allowed:** any commercial use of Syntax or parts of it, i.e. selling it, building it into paid products or using it at a company for money
+- Anyone who shares Syntax must include the license and the copyright notice
 
-Für eine kommerzielle Nutzung frag einfach an.
+For commercial use, just ask.
