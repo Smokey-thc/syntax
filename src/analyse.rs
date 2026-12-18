@@ -1185,9 +1185,12 @@ impl Lints {
         // innere Attribute der Datei stehen ganz oben, vor dem ersten Code (nach Kommentaren und `//!`-Doku)
         let mut ende = 0;
         let mut im_attribut = false;
+        let mut im_kommentar = false; // `/*! … */`-Doku: die Zeilen darin fangen nicht immer mit `*` an
         for zeile in text.split_inclusive('\n') {
             let t = zeile.trim();
-            if im_attribut || t.starts_with("#![") {
+            if im_kommentar || t.starts_with("/*") {
+                im_kommentar = !t.contains("*/");
+            } else if im_attribut || t.starts_with("#![") {
                 im_attribut = !t.split("//").next().unwrap_or("").trim_end().ends_with(']');
             } else if !(t.is_empty() || t.starts_with("//") || t.starts_with("/*") || t.starts_with('*')) {
                 break;
@@ -1725,6 +1728,7 @@ pub(crate) mod tests {
             "#[allow(clippy::len_zero)]\nfn f(v: &[u8]) -> bool {\n    v.len() == 0\n}",
             "#[allow(clippy::bool_comparison)]\nlet a = b == true;",
             "#![allow(clippy::len_zero)]\nfn f(v: &[u8]) -> bool { v.len() == 0 }",
+            "/*!\nDoku ohne Sternchen\n*/\n\n#![allow(clippy::len_zero)]\nfn f(v: &[u8]) -> bool { v.len() == 0 }",
             "macro_rules! m {\n    ($x:expr) => { $x.len() == 0 };\n}",
             "quote! { if #name.len() == 0 { } }",
             "let r = b.downcast().map(|boxed| *boxed);",
