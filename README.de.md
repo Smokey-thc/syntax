@@ -146,6 +146,7 @@ Der Analysierer liest seine Datenbank (`methoden.json`, `syntax.json` und `index
 - [x] Klammern und Anführungszeichen schließen sich automatisch (`()`, `[]`, `{}`, `""`)
 - [x] Außerhalb gelöschte Dateien verschwinden aus Dateibaum und Tabs
 - [x] Beheben für `let x: i32 = "5"` und Tipp bei Methode als Funktion
+- [x] Eigener Code-Versteher (ohne Clippy und rust-analyzer): Regeln, die einen Typ brauchen, melden nur, wenn der Typ sicher feststeht
 
 **Als Nächstes**
 - [ ] Datenbank-Texte schärfen, z. B. `.is_empty()` passend zum Typ statt immer „Vector“

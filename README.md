@@ -145,9 +145,9 @@ The analyzer reads its knowledge base (`methoden.json`, `syntax.json` and `index
 - [x] Brackets and quotes close automatically (`()`, `[]`, `{}`, `""`)
 - [x] Files deleted outside the editor disappear from the file tree and tabs
 - [x] Fix for `let x: i32 = "5"` and a hint when a method is called like a function
+- [x] Own code understander (no Clippy, no rust-analyzer): rules that need a type only report when the type is certain
 
 **Next**
-- [ ] Exact types instead of name-based guessing (Clippy and rust-analyzer), so every hint is certain
 - [ ] Sharper knowledge base texts, e.g. `.is_empty()` matched to the type instead of always "Vector"
 - [ ] English explanations in the analyzer
 - [ ] `cargo fmt` on save and a test button for `cargo test`
