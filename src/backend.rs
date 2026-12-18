@@ -344,7 +344,12 @@ fn own_style(root: &Path) -> Vec<Problem> {
     let mut out = Vec::new();
     #[cfg(neu)]
     let mut texte = Vec::new();
-    let lints = crate::analyse::Lints::aus_projekt(root);
+    #[allow(unused_mut)]
+    let mut lints = crate::analyse::Lints::aus_projekt(root);
+    #[cfg(neu)]
+    {
+        lints.typen_pruefen = true;
+    }
     for (path, _) in scan(root) {
         let Ok(rel) = path.strip_prefix(root) else { continue };
         if path.extension().is_some_and(|e| e == "rs") {

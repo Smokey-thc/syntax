@@ -769,18 +769,27 @@ pub fn stil_mit(path: &str, text: &str, lints: &Lints) -> Vec<crate::backend::Pr
     mehrzeilig(path, &zeilen, lints, &mut out);
     #[cfg(neu)]
     crate::neu::stil(path, &zeilen, lints, &mut out);
-    // eine Meldung pro Stelle: liegt eine ganz in einer früheren (genaueren) Meldung derselben Zeile, fällt sie weg
-    let mut belegt: HashMap<usize, Vec<std::ops::Range<usize>>> = HashMap::new();
+    // folgt noch die Typ-Prüfung, erst danach: sonst verdrängt ein Kandidat, der dort wegfällt, eine echte Meldung
+    #[cfg(neu)]
+    if lints.typen_pruefen {
+        return out;
+    }
+    eine_pro_stelle(&mut out);
+    out
+}
+
+/// Eine Meldung pro Stelle: liegt eine ganz in einer früheren (genaueren) Meldung derselben Zeile, fällt sie weg
+pub(crate) fn eine_pro_stelle(out: &mut Vec<crate::backend::Problem>) {
+    let mut belegt: HashMap<(String, usize), Vec<std::ops::Range<usize>>> = HashMap::new();
     out.retain(|p| {
         if p.end != p.line {
             return true;
         }
-        let zeile = belegt.entry(p.line).or_default();
+        let zeile = belegt.entry((p.path.clone(), p.line)).or_default();
         let frei = !zeile.iter().any(|c| c.start <= p.cols.start && p.cols.end <= c.end);
         zeile.push(p.cols.clone());
         frei
     });
-    out
 }
 
 /// Regeln, die mehr als die Zeile brauchen: Ausnahmen nach Lint-Name
@@ -1108,6 +1117,9 @@ pub struct Lints {
     pub aus: std::collections::HashSet<String>,
     /// `rust-version` aus der Cargo.toml: neuere Vorschläge fallen weg
     pub rust_version: Option<(u32, u32)>,
+    /// danach prüft `neu::projekt` die Typen: dann dürfen Regeln, die einen sicheren Typ brauchen, Kandidaten melden
+    #[cfg(neu)]
+    pub typen_pruefen: bool,
 }
 
 impl Lints {

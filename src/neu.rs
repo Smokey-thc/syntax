@@ -53,6 +53,71 @@ pub fn stil(path: &str, zeilen: &[(&str, String, bool)], lints: &Lints, out: &mu
     if lints.aktiv("needless_range_loop", 's') {
         range_loop(path, zeilen, out);
     }
+    for (r, re) in TYP_REGELN.iter().zip(TYP_RE.iter()) {
+        if !lints.typen_pruefen || !lints.aktiv(r.0, r.1) {
+            continue;
+        }
+        for (n, (_, maske, stumm)) in zeilen.iter().enumerate() {
+            if *stumm {
+                continue;
+            }
+            for c in re.captures_iter(maske) {
+                let m = c.get(0).expect("Treffer");
+                // `assert!(a < b)` ist ein Makro, kein `!`
+                if r.2.starts_with('!') && maske[..m.start()].ends_with(|z: char| z.is_alphanumeric() || z == '_') {
+                    continue;
+                }
+                let ch = |b: usize| maske[..b].chars().count();
+                let fix = (!r.5.is_empty()).then(|| {
+                    let mut neu = String::new();
+                    c.expand(r.5, &mut neu);
+                    (neu, true)
+                });
+                out.push(meldung(path, (n, ch(m.start())), (n, ch(m.end())), r.3, r.4.to_owned(), fix));
+            }
+        }
+    }
+}
+
+/// Regeln, die nur bei einem bestimmten Typ stimmen. `stil` meldet Kandidaten, `projekt()` behält nur die mit sicherem Typ.
+/// Spalten: Lint (wie bei Clippy), Gruppe ('s' Standard, 'p' streng), Muster (`@` = Ausdruck), Meldung, deutsch, Ersatz.
+#[rustfmt::skip]
+const TYP_REGELN: [(&str, char, &str, &str, &str, &str); 6] = [
+    ("clone_on_copy", 's', r"\b@\.clone\(\)", "using `clone` on a type which implements the `Copy` trait", "`.clone()` ist bei Copy-Typen (Zahlen, bool, char) unnötig: einfach den Wert nehmen, bei einer Referenz `*x`", ""),
+    // vor `unnecessary_cast`: `x.abs() as u32` passt auf beide, an derselben Stelle bleibt nur die erste
+    ("cast_abs_to_unsigned", 's', r"\b@\.abs\(\) as (u8|u16|u32|u64|u128|usize)\b", "casting the result of `abs()` to an unsigned type", "`.unsigned_abs()` nehmen: `.abs()` läuft beim kleinsten Wert über", "$1.unsigned_abs() as $2"),
+    ("unnecessary_cast", 's', r"\b@ as (i8|i16|i32|i64|i128|isize|u8|u16|u32|u64|u128|usize|f32|f64)\b", "casting to the same type is unnecessary", "Hat schon genau diesen Typ: ` as …` weglassen", "$1"),
+    ("neg_cmp_op_on_partial_ord", 's', r"!\(\s*@\s*(?:<=|>=|<|>)[^()&|]*\)", "the use of negated comparison operators on partially ordered types produces code that is hard to read and refactor, please consider using the `partial_cmp` method instead, to make it clear that the two values could be incomparable", "Bei Kommazahlen ist `!(a < b)` nicht dasselbe wie `a >= b` (wegen NaN): lieber `partial_cmp` nehmen", ""),
+    ("iter_next_slice", 's', r"\b@\.iter\(\)\.next\(\)", "using `.iter().next()` on a `Vec`", "Kürzer: `.first()`", "$1.first()"),
+    ("stable_sort_primitive", 'p', r"\b@\.sort\(\)", "used `sort` on primitive type", "Bei Zahlen, bool und char ist `.sort_unstable()` schneller und gibt dasselbe", "$1.sort_unstable()"),
+];
+
+static TYP_RE: LazyLock<Vec<Regex>> = LazyLock::new(|| TYP_REGELN.iter().map(|r| Regex::new(&r.2.replace('@', crate::analyse::AUSDRUCK)).unwrap()).collect());
+
+const MIT_VORZEICHEN: [&str; 7] = ["i8", "i16", "i32", "i64", "i128", "isize", "{ganz}"];
+
+/// Typ-Regel `r` für den Treffer an Byte `von` (Zeilenanfang `start`) prüfen; passt beim Ersatz nach, wo der Typ ihn genauer macht
+fn typ_regel(i: usize, pj: &verstehen::Projekt, p: &mut Problem, start: usize, von: usize, treffer: &str) -> bool {
+    let Some(c) = TYP_RE[i].captures(treffer) else { return false };
+    let Some(t) = c.get(1).and_then(|g| pj.typ_vor(&p.path, start + von + g.end())) else { return false };
+    let k = t.kopf.as_str();
+    match TYP_REGELN[i].0 {
+        "clone_on_copy" => ZAHL.contains(&k) || matches!(k, "bool" | "char") || pj.ist_copy(&t),
+        "unnecessary_cast" => k == &c[2],
+        "cast_abs_to_unsigned" => {
+            // gleiche Breite (`i32` → `u32`): das `as` fällt auch weg
+            if k[1..] == c[2][1..] {
+                if let Some(e) = p.fixes.first_mut().and_then(|f| f.edits.first_mut()) {
+                    e.text = format!("{}.unsigned_abs()", &c[1]);
+                }
+            }
+            MIT_VORZEICHEN.contains(&k)
+        }
+        "neg_cmp_op_on_partial_ord" => matches!(k, "f32" | "f64" | "{komma}"),
+        "iter_next_slice" => k == "Vec",
+        "stable_sort_primitive" => matches!(k, "Vec" | "[]") && t.arg(0).is_some_and(|e| GANZ_ORD.contains(&e.kopf.as_str()) || e.kopf == "bool"),
+        _ => false,
+    }
 }
 
 /// for i in 0..v.len() { … v[i] … }: `i` nur zum Indizieren von `v` (wie Clippys needless_range_loop)
@@ -93,13 +158,17 @@ fn ist(t: Option<verstehen::Typ>, koepfe: &[&str]) -> bool {
 /// `texte`: (Pfad, Inhalt) aller .rs-Dateien.
 pub fn projekt(out: &mut Vec<Problem>, texte: &[(String, String)]) {
     let pj = verstehen::Projekt::neu(texte);
-    out.retain(|p| {
+    out.retain_mut(|p| {
         let Some((_, text)) = texte.iter().find(|(pfad, _)| *pfad == p.path) else { return true };
         let Some(zeile) = text.lines().nth(p.line) else { return true };
         let start: usize = text.split_inclusive('\n').take(p.line).map(str::len).sum();
         let byte = |zeichen: usize| zeile.char_indices().nth(zeichen).map_or(zeile.len(), |(b, _)| b);
         let (von, bis) = (byte(p.cols.start), byte(p.cols.end));
         let treffer = &zeile[von..bis.max(von)];
+        if let Some(i) = TYP_REGELN.iter().position(|r| r.3 == p.msg) {
+            let treffer = treffer.to_owned();
+            return typ_regel(i, &pj, p, start, von, &treffer);
+        }
         // Typ des Ausdrucks direkt vor Byte `b` der Zeile
         let vor = |b: usize| pj.typ_vor(&p.path, start + b);
         match p.msg.as_str() {
@@ -152,6 +221,7 @@ pub fn projekt(out: &mut Vec<Problem>, texte: &[(String, String)]) {
             _ => empfaenger_passt(&pj, p, start, von, treffer),
         }
     });
+    crate::analyse::eine_pro_stelle(out);
 }
 
 const SAMMLUNG: [&str; 9] = ["Vec", "[]", "VecDeque", "HashMap", "HashSet", "BTreeMap", "BTreeSet", "LinkedList", "BinaryHeap"];
@@ -387,7 +457,11 @@ pub fn deutsch(msg: &str) -> Option<String> {
             .map(|(re, de)| (Regex::new(re).unwrap(), de))
             .collect()
     });
-    MUSTER.iter().find(|(re, _)| re.is_match(msg)).map(|(re, de)| re.replace(msg, *de).into_owned())
+    TYP_REGELN
+        .iter()
+        .find(|r| r.3 == msg)
+        .map(|r| r.4.to_owned())
+        .or_else(|| MUSTER.iter().find(|(re, _)| re.is_match(msg)).map(|(re, de)| re.replace(msg, *de).into_owned()))
 }
 
 #[cfg(test)]
@@ -417,10 +491,57 @@ mod tests {
     }
 
     /// Stil-Meldungen für `haupt` (src/main.rs) nach dem Projekt-Filter; `typen` liegt als zweite Datei daneben
+    /// Wie im echten Ablauf: Stil-Regeln mit Kandidaten für Typ-Regeln, dann der Typ-Filter
+    fn pruefen(haupt: &str, l: &Lints) -> Vec<Problem> {
+        let l = Lints { typen_pruefen: true, ..l.clone() };
+        let mut out = crate::analyse::stil_mit("src/main.rs", haupt, &l);
+        projekt(&mut out, &[("src/main.rs".into(), haupt.into())]);
+        out
+    }
+
     fn nach_filter(haupt: &str, typen: &str) -> Vec<String> {
         let mut out = crate::analyse::stil("src/main.rs", haupt);
         projekt(&mut out, &[("src/main.rs".into(), haupt.into()), ("src/typen.rs".into(), typen.into())]);
         out.into_iter().map(|p| format!("{}: {}", p.line + 1, p.msg)).collect()
+    }
+
+    #[test]
+    fn neue_regeln_nur_mit_sicherem_typ() {
+        let hat = |haupt: &str, msg: &str| pruefen(haupt, &Lints::default()).iter().any(|p| p.msg.contains(msg));
+        let fix = |haupt: &str, msg: &str| pruefen(haupt, &Lints::default()).into_iter().find(|p| p.msg.contains(msg)).and_then(|p| p.fixes.first().map(|f| f.edits[0].text.clone()));
+        // clone auf Copy-Typen
+        assert!(hat("fn f(x: u8) {\n    let a = x.clone();\n}\n", "implements the `Copy`"));
+        assert!(hat("fn f(v: Vec<char>) {\n    for c in &v {\n        let a = c.clone();\n    }\n}\n", "implements the `Copy`"));
+        assert!(!hat("fn f(x: String) {\n    let a = x.clone();\n}\n", "implements the `Copy`"));
+        assert!(!hat("fn f<T: Copy>(x: T) {\n    let a = x.clone();\n}\n", "implements the `Copy`"));
+        assert!(hat("#[derive(Clone, Copy)]\npub struct Span(u32);\nfn f(s: Span) {\n    let a = s.clone();\n}\n", "implements the `Copy`"));
+        assert!(!hat("#[derive(Clone)]\npub struct Span(u32);\nfn f(s: Span) {\n    let a = s.clone();\n}\n", "implements the `Copy`"));
+        assert!(!hat("#[derive(Clone, Copy)]\npub struct P<T>(T);\nfn f(s: P<String>) {\n    let a = s.clone();\n}\n", "implements the `Copy`"));
+        assert!(hat("#[derive(Clone)]\nstruct K;\nimpl Copy for K {}\nfn f(s: K) {\n    let a = s.clone();\n}\n", "implements the `Copy`"));
+        // gleicher Typ gecastet
+        assert_eq!(fix("fn f(v: &[u8]) {\n    let n = v.len() as usize;\n}\n", "same type").as_deref(), Some("v.len()"));
+        assert!(!hat("fn f(x: u32) {\n    let n = x as usize;\n}\n", "same type"));
+        assert!(!hat("fn f() {\n    let x = 5;\n    let n = x as i32;\n}\n", "same type"));
+        // abs() → unsigned_abs()
+        assert_eq!(fix("fn f(x: i32) {\n    let n = x.abs() as u32;\n}\n", "`abs()`").as_deref(), Some("x.unsigned_abs()"));
+        assert_eq!(fix("fn f(x: i32) {\n    let n = x.abs() as u64;\n}\n", "`abs()`").as_deref(), Some("x.unsigned_abs() as u64"));
+        assert!(!hat("fn f(x: f64) {\n    let n = x.abs() as u32;\n}\n", "`abs()`"));
+        // !(a < b) bei Kommazahlen
+        assert!(hat("fn f(a: f64, b: f64) -> bool {\n    !(a < b)\n}\n", "partial_cmp"));
+        assert!(!hat("fn f(a: u8, b: u8) -> bool {\n    !(a < b)\n}\n", "partial_cmp"));
+        assert!(!hat("fn f(a: f64, b: f64) {\n    assert!(a < b);\n}\n", "partial_cmp"));
+        assert!(!hat("fn f(a: f64, b: f64) -> bool {\n    !(a > 0.0 && b > 0.0)\n}\n", "partial_cmp"));
+        // auch mit `pedantic`: `nonminimal_bool` an derselben Stelle fällt bei Kommazahlen weg und verdrängt nichts
+        assert!(pruefen("fn f(a: f64, b: f64) -> bool {\n    !(a < b)\n}\n", &Lints { streng: true, ..Lints::default() }).iter().any(|p| p.msg.contains("partial_cmp")));
+        // .iter().next() nur bei Vec (bei `&[T]` meldet Clippy das nicht)
+        assert_eq!(fix("fn f(v: Vec<u8>) {\n    let a = v.iter().next();\n}\n", ".iter().next()").as_deref(), Some("v.first()"));
+        assert!(!hat("fn f(v: &[u8]) {\n    let a = v.iter().next();\n}\n", ".iter().next()"));
+        // stable_sort_primitive ist streng: nur, wenn eingeschaltet
+        let l = Lints { streng: true, ..Lints::default() };
+        let sortiert = |t: &str| pruefen(t, &l).iter().any(|p| p.msg == "used `sort` on primitive type");
+        assert!(sortiert("fn f(mut v: Vec<u32>) {\n    v.sort();\n}\n"));
+        assert!(!sortiert("fn f(mut v: Vec<String>) {\n    v.sort();\n}\n"));
+        assert!(!hat("fn f(mut v: Vec<u32>) {\n    v.sort();\n}\n", "primitive type"));
     }
 
     #[test]
