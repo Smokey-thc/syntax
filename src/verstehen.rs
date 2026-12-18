@@ -1264,7 +1264,8 @@ impl Projekt {
                     let muster_ende = f.finde(k + 1, ende, &[":", "="], false).unwrap_or(ende);
                     let gleich = f.finde(muster_ende, ende, &["="], true);
                     // `let … = x else { … };`
-                    let wert_ende = gleich.and_then(|g| f.finde(g + 1, ende, &["else"], false)).unwrap_or(ende);
+                    // let-else: der Wert darf in Rust nicht mit `}` enden, sonst ist es `if … else`
+                    let wert_ende = gleich.and_then(|g| f.finde(g + 1, ende, &["else"], false)).filter(|&e| f.s(e - 1) != "}").unwrap_or(ende);
                     let typ = if bedingt {
                         None
                     } else if f.s(muster_ende) == ":" {
@@ -1389,6 +1390,98 @@ impl Sicht<'_> {
     }
 
     /// Typ eines ganzen Ausdrucks `von..bis`, nur bei eindeutigen Formen
+    /// `match x { … }` oder `if c { … } else { … }` von `von` bis genau `bis`
+    fn verzweigung(&self, von: usize, bis: usize) -> Option<Typ> {
+        let f = self.f();
+        let mut werte: Vec<Option<Typ>> = Vec::new();
+        if f.s(von) == "match" {
+            let o = f.finde(von + 1, bis, &["{"], false)?;
+            let z = f.paar[o];
+            if z.checked_add(1) != Some(bis) {
+                return None; // `match … {}.len()` und Ähnliches: lieber nicht
+            }
+            let mut x = o + 1;
+            while x < z {
+                let pfeil = f.finde(x, z, &["=>"], false)?;
+                let e = pfeil + 1;
+                if f.s(e) == "{" {
+                    let ende = f.paar[e];
+                    werte.push(self.block_wert(e, ende)?);
+                    x = ende + 1;
+                    if f.s(x) == "," {
+                        x += 1;
+                    }
+                } else {
+                    let ende = f.finde(e, z, &[","], false).unwrap_or(z);
+                    werte.push(self.zweig_wert(e, ende)?);
+                    x = ende + 1;
+                }
+            }
+        } else {
+            // `if a { … } else if b { … } else { … }`: ohne `else` ist es kein Wert
+            let mut k = von;
+            loop {
+                let o = f.finde(k + 1, bis, &["{"], false)?;
+                let z = f.paar[o];
+                werte.push(self.block_wert(o, z)?);
+                if f.s(z + 1) != "else" {
+                    return None;
+                }
+                if f.s(z + 2) == "if" {
+                    k = z + 2;
+                    continue;
+                }
+                if f.s(z + 2) != "{" || f.paar[z + 2].checked_add(1) != Some(bis) {
+                    return None;
+                }
+                werte.push(self.block_wert(z + 2, f.paar[z + 2])?);
+                break;
+            }
+        }
+        // `None` in `werte` = springt ab (`return`, `panic!`, …) und zählt nicht
+        let mut typen = werte.into_iter().flatten();
+        let erst = typen.next()?;
+        typen.try_fold(erst, |a, b| genauer(Some(a), Some(b)))
+    }
+
+    /// Wert eines Blocks `{ …; wert }` von `o` bis `z`: Some(None) = springt ab, None = unklar
+    fn block_wert(&self, o: usize, z: usize) -> Option<Option<Typ>> {
+        let f = self.f();
+        if z == usize::MAX {
+            return None;
+        }
+        let mut letzt = o; // letztes `;` auf oberster Ebene
+        let mut x = o + 1;
+        while x < z {
+            match f.s(x) {
+                "(" | "[" | "{" if f.paar[x] != usize::MAX => x = f.paar[x],
+                ";" => letzt = x,
+                _ => {}
+            }
+            x += 1;
+        }
+        if letzt + 1 < z {
+            return self.zweig_wert(letzt + 1, z);
+        }
+        // nichts nach dem letzten `;`: `()`, außer die letzte Anweisung springt ab
+        let anfang = (o + 1..letzt).rev().find(|&y| matches!(f.s(y), ";" | "}" | "{")).map_or(o + 1, |y| y + 1);
+        if letzt > o && springt(f, anfang) {
+            return Some(None);
+        }
+        if letzt == o && z == o + 1 || letzt > o {
+            return Some(Some(Typ::mit("()", Vec::new())));
+        }
+        None
+    }
+
+    /// Wert eines Zweigs: Some(None) = springt ab, None = unklar
+    fn zweig_wert(&self, von: usize, bis: usize) -> Option<Option<Typ>> {
+        if springt(self.f(), von) {
+            return Some(None);
+        }
+        self.ausdruck(von, bis).map(Some)
+    }
+
     fn ausdruck(&self, mut von: usize, bis: usize) -> Option<Typ> {
         let f = self.f();
         while von < bis && matches!(f.s(von), "&" | "&&" | "mut") {
@@ -1396,6 +1489,10 @@ impl Sicht<'_> {
         }
         if von >= bis {
             return None;
+        }
+        // `match`/`if … else` als Wert: alle Zweige, die nicht abspringen, haben sicher denselben Typ
+        if matches!(f.s(von), "match" | "if") {
+            return self.verzweigung(von, bis);
         }
         // Closures, Blöcke und Sprünge: kein einfacher Wert
         if matches!(f.s(von), "|" | "||" | "move" | "if" | "match" | "loop" | "while" | "for" | "return" | "break" | "continue" | "async" | "unsafe") {
@@ -1609,6 +1706,9 @@ impl Sicht<'_> {
             ("Instant", "now") => leer(),
             ("Duration", "from_secs" | "from_millis" | "from_micros" | "from_nanos" | "from_secs_f32" | "from_secs_f64" | "new") => leer(),
             ("String", "from_utf8") => Some(Typ::mit("Result", vec![t("String"), None])),
+            ("str", "from_utf8") => Some(Typ::mit("Result", vec![t("str"), None])),
+            ("File", "open" | "create" | "create_new") if n == 1 => Some(Typ::mit("Result", vec![t("File"), None])),
+            ("Path", "new") if n == 1 => t("Path"),
             ("char", "from_u32" | "from_digit") => Some(Typ::mit("Option", vec![t("char")])),
             _ if zahl_art(k).is_some() => match name {
                 "from" => Some(typ.clone()),
@@ -1705,6 +1805,8 @@ impl Sicht<'_> {
                         let arg = |i: usize| args.get(i).and_then(|&(x, y)| self.ausdruck(x, y));
                         if typ.aus_std() {
                             self.std_fn(&typ, name, args.len(), arg)?
+                        } else if let Some(t) = std_modul_fn(&typ.kopf, name, args.len(), &arg) {
+                            t
                         } else if typ.kopf.starts_with("std:") && typ.kopf.ends_with("::mem") {
                             match name {
                                 "replace" => genauer(arg(0), arg(1))?,
@@ -2072,6 +2174,35 @@ fn felder_in(f: &Datei, o: usize, zu: usize) -> Vec<(String, usize, usize)> {
 /// Typ eines Feldes nach Name (für Muster mit `{ feld, … }`)
 type FeldTyp<'a> = Box<dyn Fn(&str) -> Option<Typ> + 'a>;
 
+/// Springt der Ausdruck bei `k` weg, statt einen Wert zu haben?
+fn springt(f: &Datei, k: usize) -> bool {
+    matches!(f.s(k), "return" | "break" | "continue") || f.s(k + 1) == "!" && matches!(f.s(k), "panic" | "unreachable" | "todo" | "unimplemented")
+}
+
+/// Freie Funktionen aus std-Modulen (`fs::read_to_string`, `env::var`, `iter::once`): Rückgabe, wenn sicher
+fn std_modul_fn(kopf: &str, name: &str, n: usize, arg: &dyn Fn(usize) -> Option<Typ>) -> Option<Typ> {
+    let t = |k: &str| Some(Typ::neu(k, k));
+    let ergebnis = |ok: Option<Typ>| Some(Typ::mit("Result", vec![ok, None]));
+    let nichts = || Some(Typ::mit("()", Vec::new()));
+    let modul = kopf.strip_prefix("std:")?.trim_start_matches("std::").trim_start_matches("core::").trim_start_matches("alloc::");
+    match (modul, name, n) {
+        ("fs", "read_to_string", 1) => ergebnis(t("String")),
+        ("fs", "read", 1) => ergebnis(Some(Typ::mit("Vec", vec![t("u8")]))),
+        ("fs", "write" | "rename" | "hard_link", 2) | ("fs", "create_dir" | "create_dir_all" | "remove_file" | "remove_dir" | "remove_dir_all", 1) => ergebnis(nichts()),
+        ("fs", "copy", 2) => ergebnis(t("u64")),
+        ("fs", "canonicalize", 1) => ergebnis(t("PathBuf")),
+        ("env", "var", 1) => ergebnis(t("String")),
+        ("env", "var_os", 1) => Some(Typ::mit("Option", vec![t("OsString")])),
+        ("env", "args", 0) => Some(Typ::mit("Iterator", vec![t("String")])),
+        ("env", "current_dir" | "current_exe", 0) => ergebnis(t("PathBuf")),
+        ("env", "temp_dir", 0) => t("PathBuf"),
+        ("iter", "once" | "repeat", 1) => Some(Typ::mit("Iterator", vec![arg(0)])),
+        ("str", "from_utf8", 1) => ergebnis(t("str")),
+        ("char", "from_u32" | "from_digit", _) => Some(Typ::mit("Option", vec![t("char")])),
+        _ => None,
+    }
+}
+
 /// Steht vor `struct`/`enum` bei `k` ein `#[derive(…, Copy, …)]`?
 fn hat_derive_copy(f: &Datei, k: usize) -> bool {
     let mut j = k;
@@ -2163,6 +2294,43 @@ mod tests {
 
     fn eins(text: &str, marke: &str, name: &str) -> Option<String> {
         typ_bei(&[("src/main.rs", text)], marke, name)
+    }
+
+    #[test]
+    fn match_und_if_als_wert() {
+        let t = "fn f(o: Option<u8>, b: bool, v: Vec<String>) -> u8 {\n    let a = match o { Some(_) => 1u8, None => 0 };\n    let c = if b { \"ja\" } else { \"nein\" };\n    let d = match b { true => v.len(), false => return 0 };\n    let e = if b { 1 } else if v.is_empty() { 2 } else { panic!(\"x\") };\n    let g = match o { Some(_) => 1u8, None => \"x\" };\n    let h = if b { 1u8 };\n    let i = match o { Some(_) => { let z = 1; v.len() } None => { 0 } };\n    let j = if b { v.len() } else { unbekannt() };\n    let k = match o { Some(_) => {} None => {} };\n    /*A*/\n    0\n}\n";
+        let p = Projekt::neu(&[("src/main.rs".into(), t.into())]);
+        let typ = |name: &str| p.typ_von("src/main.rs", name, t.find("/*A*/").expect("Marke")).and_then(|x| x.anzeige());
+        assert_eq!(typ("a").as_deref(), Some("u8"));
+        assert_eq!(typ("c").as_deref(), Some("str"));
+        assert_eq!(typ("d").as_deref(), Some("usize")); // `return` zählt nicht
+        assert_eq!(typ("e").as_deref(), Some("{Ganzzahl}"));
+        assert_eq!(typ("g"), None); // Zweige passen nicht zusammen
+        assert_eq!(typ("h"), None); // ohne else
+        assert_eq!(typ("i").as_deref(), Some("usize"));
+        assert_eq!(typ("j"), None); // ein Zweig unklar
+        assert_eq!(typ("k").as_deref(), Some("()"));
+    }
+
+    #[test]
+    fn std_funktionen() {
+        let t = "use std::fs;\nuse std::fs::File;\nuse std::env;\nfn f() {\n    let a = fs::read_to_string(\"x\");\n    let b = std::fs::read(\"x\").unwrap();\n    let c = env::var(\"HOME\").unwrap_or_default();\n    let d = File::open(\"x\")?;\n    let e = std::str::from_utf8(&b);\n    let g = std::iter::once(5u8);\n    let h = env::args().skip(1);\n    let i = fs::write(\"x\", \"y\");\n    /*A*/\n}\n";
+        let typ = |name: &str| {
+            let p = Projekt::neu(&[("src/main.rs".into(), t.into())]);
+            p.typ_von("src/main.rs", name, t.find("/*A*/").expect("Marke")).and_then(|x| x.anzeige())
+        };
+        assert_eq!(typ("a").as_deref(), Some("Result<String, _>"));
+        assert_eq!(typ("b").as_deref(), Some("Vec<u8>"));
+        assert_eq!(typ("c").as_deref(), Some("String"));
+        assert_eq!(typ("d").as_deref(), Some("File"));
+        assert_eq!(typ("e").as_deref(), Some("Result<str, _>"));
+        assert_eq!(typ("g").as_deref(), Some("impl Iterator<Item = u8>"));
+        assert_eq!(typ("h").as_deref(), Some("impl Iterator<Item = String>"));
+        assert_eq!(typ("i").as_deref(), Some("Result<(), _>"));
+        // eigenes Modul `fs`: nicht das aus std
+        let eigen = "mod fs;\nfn f() {\n    let a = fs::read_to_string(\"x\");\n    /*A*/\n}\n";
+        let p = Projekt::neu(&[("src/main.rs".into(), eigen.into()), ("src/fs.rs".into(), "pub fn read_to_string(_: &str) -> u8 { 0 }\n".into())]);
+        assert_ne!(p.typ_von("src/main.rs", "a", eigen.find("/*A*/").unwrap()).and_then(|x| x.anzeige()).as_deref(), Some("Result<String, _>"));
     }
 
     #[test]
