@@ -121,6 +121,7 @@ Der Analysierer liest seine Datenbank (`methoden.json`, `syntax.json` und `index
 | `src/main.rs` | Oberfläche: Editor, Seitenleisten, Einstellungen, Themes |
 | `src/backend.rs` | Dateien, Terminal, `cargo check`, Git, Korrekturen, Ordner-Wächter |
 | `src/analyse.rs` | Analysierer: Zeilen erklären, Meldungen übersetzen, Vorschläge |
+| `src/neu.rs` | Neue Funktionen; ohne die Datei baut Syntax den alten Stand (`build.rs`) |
 | `src/bin/syntax-check.rs` | Die kurze Fehlerliste für Menschen und KI |
 | `website/` | Die Seite auf syntax-editor.app |
 
@@ -138,15 +139,18 @@ Der Analysierer liest seine Datenbank (`methoden.json`, `syntax.json` und `index
 - [x] Einstellungen mit Farbschemas, Schriften, Tastenkürzeln, Sprache und GitHub
 - [x] Website auf [syntax-editor.app](https://syntax-editor.app), mit Kategorie-Tabs auf dem Handy
 - [x] Quellcode auf GitHub, Lizenz: nutzen ja, verkaufen nein
+- [x] Stil-Regeln mit Typwissen: Vorschläge wie `.iter().count()` → `.len()` nur, wo der Typ in der Datei passt
+- [x] Methoden-Erklärungen passend zum Typ (`HashMap::insert` statt `Vec::insert`)
+- [x] Erklärung beim Drüberfahren mit der Maus
+- [x] Vorschläge auch mit der Maus auswählen
+- [x] Klammern und Anführungszeichen schließen sich automatisch (`()`, `[]`, `{}`, `""`)
+- [x] Außerhalb gelöschte Dateien verschwinden aus Dateibaum und Tabs
+- [x] Beheben für `let x: i32 = "5"` und Tipp bei Methode als Funktion
 
 **Als Nächstes**
-- [ ] Stil-Regeln mit Typwissen (z. B. `.iter().count()` → `.len()` nur, wo es `.len()` wirklich gibt)
 - [ ] Datenbank-Texte schärfen, z. B. `.is_empty()` passend zum Typ statt immer „Vector“
-- [ ] Erklärung beim Drüberfahren mit der Maus
-- [ ] Vorschläge auch mit der Maus auswählen
 - [ ] `cargo fmt` beim Speichern und ein Test-Knopf für `cargo test`
 - [ ] Umbenennen über mehrere Dateien hinweg
-- [ ] Gelöschte Dateien automatisch aus dem Dateibaum nehmen
 
 **Später**
 - [ ] Datenbank vom Server laden: `api.syntax-editor.app`
