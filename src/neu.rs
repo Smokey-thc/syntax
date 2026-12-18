@@ -484,8 +484,21 @@ fn kandidaten(typ: &str) -> Vec<String> {
             out.push("slice".to_owned()); // Vec erbt die Slice-Methoden (swap, sort, …)
         }
     }
-    if typ.replace("mut ", "").trim_start_matches(['&', ' ']).starts_with('[') {
+    let kopf = typ.replace("mut ", "");
+    let kopf = kopf.trim_start_matches(['&', ' ']);
+    if kopf.starts_with('[') {
         out.insert(0, "slice".to_owned());
+    }
+    // Zahlen/char/bool nur, wenn sie selbst der Typ sind (nicht `Vec<u8>`); die Datenbank führt
+    // die Ganzzahl-Methoden unter i32/u8/usize, Kommazahlen unter f64
+    if ["char", "bool", "f64", "u8", "i32", "usize"].contains(&kopf) {
+        out.push(kopf.to_owned());
+    } else if kopf == "f32" {
+        out.push("f64".to_owned());
+    } else if ["i8", "i16", "i64", "i128", "isize"].contains(&kopf) {
+        out.push("i32".to_owned());
+    } else if ["u16", "u32", "u64", "u128"].contains(&kopf) {
+        out.push("usize".to_owned());
     }
     out
 }
@@ -737,6 +750,12 @@ mod tests {
         assert_eq!(kandidaten("AtomicUsize"), ["Atomic"]);
         assert_eq!(kandidaten("&mut [u8]"), ["slice"]);
         assert_eq!(kandidaten("HashMap<String, u32>"), ["HashMap", "String"]);
+        assert_eq!(kandidaten("u64"), ["usize"]);
+        assert_eq!(kandidaten("&char"), ["char"]);
+        assert_eq!(kandidaten("f32"), ["f64"]);
+        // unsichere Zahl oder Zahl nur als Element: kein Zahlen-Text
+        assert!(kandidaten("{Ganzzahl}").iter().all(|k| !["i32", "u8", "usize"].contains(&k.as_str())));
+        assert!(kandidaten("Vec<u8>").iter().all(|k| k != "u8"));
     }
 
     #[test]
