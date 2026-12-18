@@ -5,6 +5,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Syntax: der Code-Editor, der Fehler findet und deinen Code erklärt</title>
 <meta name="description" content="Syntax ist ein schlichter Code-Editor, der Fehler in deinem Code findet und erklärt, ganz ohne KI. Zuerst für Rust, bald für Python, JavaScript und C#.">
+<link rel="alternate" hreflang="de" href="https://syntax-editor.app/">
+<link rel="alternate" hreflang="en" href="https://syntax-editor.app/en/">
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <style>
 :root {
@@ -35,7 +37,8 @@ nav { display: flex; align-items: center; gap: 28px; height: 64px; }
 .brand { display: flex; align-items: center; gap: 10px; color: var(--strong); text-decoration: none; font-weight: 600; font-size: 18px; }
 .brand img { width: 26px; height: 26px; }
 .links { display: flex; gap: 24px; margin-left: auto; }
-.links a { color: var(--dim); text-decoration: none; font-size: 15px; }
+.links a { color: var(--dim); text-decoration: none; font-size: 15px; white-space: nowrap; }
+.links a.sprache { color: var(--strong); }
 .links a:hover { color: var(--strong); }
 /* Kategorie-Tabs, nur auf dem Handy */
 .tabs { display: none; }
@@ -153,6 +156,7 @@ footer .wrap { display: flex; justify-content: space-between; gap: 16px; flex-wr
       <a href="#fehler">Fehler finden</a>
       <a href="#sprachen">Sprachen</a>
       <a href="#download">Bald</a>
+      <a href="en/" hreflang="en" lang="en" class="sprache">English</a>
     </div>
     <a class="btn btn-main" href="#download">Bald verfügbar</a>
   </nav>

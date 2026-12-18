@@ -1,0 +1,395 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Syntax: the code editor that finds mistakes and explains your code</title>
+<meta name="description" content="Syntax is a simple code editor that finds and explains the mistakes in your code, without any AI. Rust first, Python, JavaScript and C# later.">
+<link rel="alternate" hreflang="de" href="https://syntax-editor.app/">
+<link rel="alternate" hreflang="en" href="https://syntax-editor.app/en/">
+<link rel="icon" href="../favicon.svg" type="image/svg+xml">
+<style>
+:root {
+  --bg: #110f16;
+  --panel: #16141c;
+  --card: #1e1b26;
+  --line: #2a2635;
+  --text: #d6d3e0;
+  --strong: #f3f1f8;
+  --dim: #9d98b0;
+  --accent: #a277ff;
+  --accent-soft: rgba(162, 119, 255, .15);
+  --red: #ff6188;
+  --mono: "Cascadia Code", "Cascadia Mono", Consolas, ui-monospace, monospace;
+  --sans: "Segoe UI", system-ui, -apple-system, Roboto, sans-serif;
+}
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; scroll-padding-top: 72px; }
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.6 var(--sans); }
+a { color: var(--strong); }
+a:hover { color: var(--accent); }
+.wrap { max-width: 1120px; margin: 0 auto; padding: 0 24px; }
+
+/* Kopfzeile */
+header { position: sticky; top: 0; z-index: 10; background: rgba(17, 15, 22, .86); backdrop-filter: blur(10px); border-bottom: 1px solid var(--line); }
+nav { display: flex; align-items: center; gap: 28px; height: 64px; }
+.brand { display: flex; align-items: center; gap: 10px; color: var(--strong); text-decoration: none; font-weight: 600; font-size: 18px; }
+.brand img { width: 26px; height: 26px; }
+.links { display: flex; gap: 24px; margin-left: auto; }
+.links a { color: var(--dim); text-decoration: none; font-size: 15px; white-space: nowrap; }
+.links a.sprache { color: var(--strong); }
+.links a:hover { color: var(--strong); }
+/* Kategorie-Tabs, nur auf dem Handy */
+.tabs { display: none; }
+.tabs a { flex: none; padding: 6px 14px; border-radius: 99px; background: var(--card); color: var(--dim); font-size: 14px; text-decoration: none; }
+.tabs a.on { background: var(--accent-soft); color: #c4a6ff; }
+.btn { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; padding: 0 20px; border-radius: 12px; font-weight: 600; font-size: 15px; text-decoration: none; }
+.btn-main { background: var(--accent); color: #16141c; }
+.btn-main:hover { background: #b38fff; color: #16141c; }
+.btn-ghost { color: var(--strong); background: var(--card); }
+.btn-ghost:hover { background: var(--line); color: var(--strong); }
+
+/* Start */
+.hero { padding: 88px 0 72px; display: grid; grid-template-columns: 1fr 1.15fr; gap: 56px; align-items: center; }
+.tag { display: inline-block; padding: 4px 12px; border-radius: 99px; background: var(--accent-soft); color: #c4a6ff; font-size: 13px; font-weight: 600; }
+h1 { margin: 18px 0 16px; color: var(--strong); font-size: clamp(36px, 5vw, 56px); line-height: 1.08; letter-spacing: -.02em; }
+.lead { font-size: 18px; color: var(--text); max-width: 34em; margin: 0 0 28px; }
+.cta { display: flex; flex-wrap: wrap; gap: 12px; }
+.small { color: var(--dim); font-size: 13.5px; margin-top: 14px; }
+
+/* Nachgebautes Editorfenster */
+.window { background: var(--panel); border: 1px solid var(--line); border-radius: 16px; overflow: hidden; box-shadow: 0 30px 80px rgba(0, 0, 0, .45); }
+.bar { display: flex; align-items: center; gap: 10px; height: 40px; padding: 0 14px; background: #0e0c12; }
+.bar img { width: 16px; height: 16px; }
+.bar span { color: var(--strong); font-size: 13px; font-weight: 600; }
+.bar .search { margin: 0 auto; padding: 3px 40px; border-radius: 99px; background: var(--card); color: var(--dim); font-size: 12px; font-weight: 400; }
+.body { display: grid; grid-template-columns: 44px 150px 1fr; min-height: 300px; }
+.rail { background: #0e0c12; display: flex; flex-direction: column; align-items: center; gap: 14px; padding-top: 14px; }
+.rail i { width: 18px; height: 18px; border-radius: 5px; background: var(--line); }
+.rail i:first-child { background: var(--accent); }
+.files { background: #0e0c12; padding: 12px; font-size: 12.5px; color: var(--dim); border-right: 1px solid var(--line); }
+.files b { display: block; color: var(--strong); font-weight: 600; margin-bottom: 8px; font-size: 13px; }
+.files div { padding: 3px 6px; border-radius: 6px; }
+.files .on { background: var(--card); color: var(--strong); }
+pre { margin: 0; padding: 14px 0; font: 13px/1.75 var(--mono); color: var(--text); overflow-x: auto; }
+pre .ln { display: block; padding: 0 16px; white-space: pre; }
+pre .n { display: inline-block; width: 26px; color: #5c5868; text-align: right; margin-right: 14px; }
+.k { color: #b48cff; } .f { color: #e2b6ff; } .s { color: #a6da95; } .ty { color: #8bd5ca; } .c { color: #6e6a7c; }
+.cur { background: rgba(255, 255, 255, .04); }
+.err { background: rgba(255, 97, 136, .12); }
+.err .n { color: var(--red); }
+.squig { text-decoration: underline wavy var(--red); text-underline-offset: 4px; }
+.note { font-family: var(--sans); font-size: 12px; margin-left: 18px; }
+.note.red { color: var(--red); }
+.note.hint { color: var(--dim); }
+
+/* Abschnitte */
+section { padding: 72px 0; }
+h2 { color: var(--strong); font-size: clamp(28px, 3.4vw, 38px); line-height: 1.15; margin: 0 0 12px; letter-spacing: -.01em; }
+.intro { color: var(--dim); max-width: 40em; margin: 0 0 36px; font-size: 17px; }
+.grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; }
+.card { background: var(--card); border-radius: 16px; padding: 24px; }
+.card svg { width: 26px; height: 26px; color: var(--accent); }
+.card h3 { color: var(--strong); font-size: 17px; margin: 14px 0 6px; }
+.card p { margin: 0; color: var(--dim); font-size: 15px; }
+
+.split { display: grid; grid-template-columns: 1fr 1fr; gap: 48px; align-items: center; }
+.explain { background: var(--panel); border: 1px solid var(--line); border-radius: 16px; padding: 22px; }
+.explain .lbl { color: var(--dim); font-size: 13px; font-weight: 600; margin-bottom: 8px; }
+.explain .sentence { color: var(--strong); font-size: 17px; margin: 0 0 16px; }
+.chip { display: inline-block; font: 12.5px var(--mono); color: #c4a6ff; background: var(--accent-soft); padding: 2px 8px; border-radius: 6px; }
+.explain ul { list-style: none; padding: 0; margin: 0; display: grid; gap: 10px; }
+.explain li { display: grid; gap: 4px; }
+.checks { list-style: none; padding: 0; margin: 20px 0 0; display: grid; gap: 10px; }
+.checks li { padding-left: 28px; position: relative; }
+.checks li::before { content: ""; position: absolute; left: 0; top: 7px; width: 14px; height: 8px; border-left: 2.5px solid var(--accent); border-bottom: 2.5px solid var(--accent); transform: rotate(-45deg); }
+
+.themes { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 8px; }
+.themes span { display: inline-flex; align-items: center; gap: 8px; padding: 6px 12px 6px 8px; border-radius: 99px; background: var(--card); font-size: 14px; }
+.themes span i { width: 16px; height: 16px; border-radius: 50%; border: 2px solid var(--line); }
+
+.download { text-align: center; background: var(--panel); border: 1px solid var(--line); border-radius: 24px; padding: 56px 24px; }
+.download img { width: 64px; height: 64px; }
+.download .intro { margin: 0 auto 28px; }
+.reqs { color: var(--dim); font-size: 14px; margin-top: 18px; }
+
+.langs { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; }
+.lang { background: var(--card); border-radius: 16px; padding: 22px 24px; display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.lang b { color: var(--strong); font-size: 18px; }
+.lang span { font-size: 13px; font-weight: 600; padding: 3px 10px; border-radius: 99px; background: var(--line); color: var(--dim); }
+.lang.now { outline: 1.5px solid var(--accent); }
+.lang.now span { background: var(--accent-soft); color: #c4a6ff; }
+pre.ai { padding: 0; white-space: pre-wrap; font-size: 13px; color: var(--strong); }
+code { font: .92em var(--mono); color: var(--strong); background: var(--line); padding: 1px 5px; border-radius: 5px; }
+.chip.err-chip { color: #ff8fab; background: rgba(255, 97, 136, .14); }
+.chip.warn-chip { color: #f0c674; background: rgba(240, 198, 116, .14); }
+
+footer { border-top: 1px solid var(--line); padding: 28px 0; color: var(--dim); font-size: 14px; }
+footer .wrap { display: flex; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
+
+@media (max-width: 900px) {
+  .hero, .split { grid-template-columns: 1fr; }
+  .grid { grid-template-columns: 1fr 1fr; }
+  .langs { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .body { grid-template-columns: 1fr; }
+  .rail, .files { display: none; }
+}
+@media (max-width: 600px) {
+  .links { display: none; }
+  /* Direkt springen: weiches Scrollen bleibt auf dem Handy bei langen Seiten oft hängen */
+  html { scroll-padding-top: 116px; scroll-behavior: auto; }
+  .tabs { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 10px; scrollbar-width: none; }
+  .tabs::-webkit-scrollbar { display: none; }
+  .grid { grid-template-columns: 1fr; }
+  .hero { padding-top: 48px; }
+  .lang { padding: 16px; }
+}
+</style>
+</head>
+<body>
+<header>
+  <nav class="wrap" aria-label="Main menu">
+    <a class="brand" href="#"><img src="../logo.svg" alt="">syntax</a>
+    <div class="links">
+      <a href="#funktionen">Features</a>
+      <a href="#fehler">Find mistakes</a>
+      <a href="#sprachen">Languages</a>
+      <a href="#download">Soon</a>
+      <a href="../" hreflang="de" lang="de" class="sprache">Deutsch</a>
+    </div>
+    <a class="btn btn-main" href="#download">Coming soon</a>
+  </nav>
+  <div class="tabs wrap" aria-label="Categories">
+    <a href="#fehler">Mistakes</a>
+    <a href="#funktionen">Features</a>
+    <a href="#analysierer">Analyzer</a>
+    <a href="#sprachen">Languages</a>
+    <a href="#ki">For AI</a>
+    <a href="#download">Download</a>
+  </div>
+</header>
+
+<main>
+  <div class="wrap hero">
+    <div>
+      <span class="tag">Rust first · soon Python, JavaScript, C#</span>
+      <h1>The editor that finds mistakes and explains your code.</h1>
+      <p class="lead">Syntax finds mistakes in your code as soon as you save: wrong types, typos, wrong capitalization, missing characters. The line turns red, and next to it you see what to change. No AI involved.</p>
+      <div class="cta">
+        <a class="btn btn-main" href="#funktionen">See features</a>
+        <a class="btn btn-ghost" href="#analysierer">Analyzer</a>
+      </div>
+      <p class="small">Still in development · coming soon for Windows</p>
+    </div>
+
+    <div class="window" role="img" aria-label="Syntax editor with a line marked red and a grey explanation hint">
+      <div class="bar"><img src="../logo.svg" alt=""><span>syntax</span><span class="search">main.rs</span></div>
+      <div class="body">
+        <div class="rail"><i></i><i></i><i></i><i></i><i></i></div>
+        <div class="files"><b>Files</b><div>src</div><div class="on">&nbsp;&nbsp;main.rs</div><div>Cargo.toml</div></div>
+<pre><span class="ln"><span class="n">1</span><span class="k">fn</span> <span class="f">main</span>() {</span><span class="ln err"><span class="n">2</span>    <span class="k">let</span> text: <span class="ty">i32</span> = <span class="squig"><span class="s">"Hello"</span></span>;<span class="note red">Mismatched types · expected <b>i32</b>, found <b>&amp;str</b></span></span><span class="ln cur"><span class="n">3</span>    <span class="f">println!</span>(<span class="s">"{text}"</span>);<span class="note hint">prints text with a newline to the console</span></span><span class="ln"><span class="n">4</span>}</span></pre>
+      </div>
+    </div>
+  </div>
+
+  <section id="fehler">
+    <div class="wrap split">
+      <div>
+        <h2>Find mistakes before you run.</h2>
+        <p class="intro">Syntax checks your code every time you save. Every problem shows up right where it happens, in plain words and with a suggested fix.</p>
+        <ul class="checks">
+          <li>Type errors: “mismatched types”</li>
+          <li>Typos: “cannot find <code>numbr</code> in this scope” with the suggestion “did you mean <code>number</code>?”</li>
+          <li>Naming: “variable <code>Name</code> should have a snake_case name”</li>
+          <li>Missing pieces: “expected <code>;</code>” or a closing bracket</li>
+          <li>Leftovers: unused variables, imports and “variable does not need to be <code>mut</code>”</li>
+        </ul>
+      </div>
+      <div class="explain" aria-label="Example of problems found">
+        <div class="lbl">Problems in main.rs (3)</div>
+        <ul>
+          <li><span class="chip err-chip">Line 4</span><span>Mismatched types: expected <code>i32</code>, found <code>&amp;str</code></span></li>
+          <li><span class="chip err-chip">Line 7</span><span>Cannot find <code>numbr</code> in this scope. Did you mean <code>number</code>?</span></li>
+          <li><span class="chip warn-chip">Line 2</span><span>Variable <code>Name</code> should have a snake_case name: <code>name</code></span></li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <section id="funktionen">
+    <div class="wrap">
+      <h2>Everything you need for Rust. Nothing more.</h2>
+      <p class="intro">No hundred menus, no flood of plugins. Syntax shows you the code, the mistakes and what they mean.</p>
+      <div class="grid">
+        <div class="card">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 8v5M12 16.5v.01"/></svg>
+          <h3>Mistakes right in the line</h3>
+          <p>The line turns red, the spot is underlined, and right after it you see what is wrong and what to change.</p>
+        </div>
+        <div class="card">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l1.8 4.6L18.5 9l-4.7 1.4L12 15l-1.8-4.6L5.5 9l4.7-1.4z"/><path d="M19 15l.8 2 2 .8-2 .8-.8 2-.8-2-2-.8 2-.8z"/></svg>
+          <h3>Analyzer without AI</h3>
+          <p>Select a line or a block and Syntax tells you what it does. The hints stay on screen, never in your file.</p>
+        </div>
+        <div class="card">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 5l-5 7 5 7M16 5l5 7-5 7"/></svg>
+          <h3>Built for Rust</h3>
+          <p>New files become .rs automatically, Syntax checks mistakes and style on save without any extra tools, and F5 runs your program.</p>
+        </div>
+        <div class="card">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="6" cy="6" r="2.5"/><circle cx="6" cy="18" r="2.5"/><circle cx="18" cy="8" r="2.5"/><path d="M6 8.5v7M18 10.5c0 4-6 3-11 6"/></svg>
+          <h3>Git and GitHub</h3>
+          <p>See changes, stage, commit, push and pull without leaving the editor.</p>
+        </div>
+        <div class="card">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 0 0 18c1.5 0 2-1 2-2s-1-1.5-1-2.5 1-1.5 2-1.5h2a4 4 0 0 0 4-4"/><circle cx="7.5" cy="11" r="1"/><circle cx="10" cy="7" r="1"/><circle cx="15" cy="7.5" r="1"/></svg>
+          <h3>21 color themes</h3>
+          <p>From night purple to warm black and orange to paper white. Plus code font, size and language to your taste.</p>
+        </div>
+        <div class="card">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="6" width="18" height="12" rx="2"/><path d="M7 10h.01M11 10h.01M15 10h.01M7 14h10"/></svg>
+          <h3>Your own shortcuts</h3>
+          <p>Every shortcut can be changed: click it, press the new combination, done.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section id="analysierer">
+    <div class="wrap split">
+      <div>
+        <h2>Understand your code instead of just typing it.</h2>
+        <p class="intro">The analyzer knows more than 2800 functions and methods from the Rust standard library and explains them. It works with a knowledge base, not with AI, so it always gives the same, traceable answer. Explanations are in German for now, English is on the way.</p>
+        <ul class="checks">
+          <li>Explains every line and sums up whole blocks in one sentence</li>
+          <li>Shows which files and paths your code touches</li>
+          <li>Puts every Rust error next to a suggested fix</li>
+          <li>Also finds style problems like wrong capitalization</li>
+        </ul>
+      </div>
+      <div class="explain" aria-label="Example of an explanation">
+        <div class="lbl">Lines 1 to 4</div>
+<pre class="ai" style="margin-bottom:14px"><span class="c">let text = fs::read_to_string("notes.txt")?;
+let mut list = Vec::new();
+list.push(text);
+println!("done");</span></pre>
+        <p class="sentence">This block reads files, prints something, creates values and adds elements (path: "notes.txt").</p>
+        <ul>
+          <li><span class="chip">fs::read_to_string</span><span>reads a file’s contents as a String</span></li>
+          <li><span class="chip">Vec::new</span><span>creates a new, empty Vec&lt;T&gt;</span></li>
+          <li><span class="chip">.push()</span><span>adds an element to the end of the collection</span></li>
+          <li><span class="chip">println!</span><span>prints text with a newline to the console</span></li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <section id="sprachen">
+    <div class="wrap">
+      <h2>Rust first. Then more.</h2>
+      <p class="intro">Syntax starts with Rust. After that, finding mistakes and explanations come to more languages.</p>
+      <div class="langs">
+        <div class="lang now"><b>Rust</b><span>Now</span></div>
+        <div class="lang"><b>Python</b><span>Soon</span></div>
+        <div class="lang"><b>JavaScript</b><span>Soon</span></div>
+        <div class="lang"><b>C#</b><span>Soon</span></div>
+      </div>
+    </div>
+  </section>
+
+  <section id="ki">
+    <div class="wrap split">
+      <div>
+        <span class="tag">Built in</span>
+        <h2 style="margin-top:14px">Made for AI assistants.</h2>
+        <p class="intro">Any AI model that can run commands uses Syntax with one command: <code>syntax-check</code>. The AI no longer has to search for mistakes: Syntax finds them, gives the fix and shows the affected line. The AI only does the repair. It doesn’t read whole files or pages of compiler output. That saves a lot of tokens, and with them time and money.</p>
+        <ul class="checks">
+          <li>Problem, fix and code line, errors before warnings</li>
+          <li>Works with any AI model, not just one</li>
+          <li>English with <code>--en</code>, German by default</li>
+          <li>Syntax itself stays free of AI. The answers come from fixed rules.</li>
+        </ul>
+      </div>
+      <div class="explain" aria-label="Example output of syntax-check">
+        <div class="lbl">What the AI gets</div>
+<pre class="ai"><span class="c">&gt; syntax-check --en</span>
+src/main.rs:10:21 error: mismatched types | fix: expected `i32`, found `&amp;str`
+<span class="c">    let number: i32 = "5";</span>
+src/main.rs:7:9 warning: the loop variable `i` is only used to index `v` | fix: consider using an iterator: `for &lt;item&gt; in &amp;v`
+<span class="c">    for i in 0..v.len() {</span>
+1 error, 1 warning.</pre>
+        <p class="small" style="margin:12px 0 0">The raw compiler output is several times longer. With Syntax you get one line per problem, with the code line already included. Problems spanning several lines come complete.</p>
+        <div class="lbl" style="margin-top:20px">How to teach your AI</div>
+<pre class="ai">Check Rust code with `syntax-check --en`. Don't search
+for errors yourself and don't read files to find them.
+Fix only the reported lines and run syntax-check again
+until "No problems." appears.</pre>
+        <p class="small" style="margin:12px 0 0">Copy this text into your AI’s instructions, for example AGENTS.md.</p>
+      </div>
+    </div>
+  </section>
+
+  <section aria-labelledby="schemas">
+    <div class="wrap">
+      <h2 id="schemas">See it the way you like.</h2>
+      <p class="intro">One click in the settings and the whole window changes its colors.</p>
+      <div class="themes">
+        <span><i style="background:#16141c;border-color:#a277ff"></i>Night Purple</span>
+        <span><i style="background:#1b1512;border-color:#e4521b"></i>Syntax Dark</span>
+        <span><i style="background:#1e1d22;border-color:#9d7cd8"></i>Amethyst Grey</span>
+        <span><i style="background:#0f1420;border-color:#4c8dff"></i>Midnight</span>
+        <span><i style="background:#0e1a1f;border-color:#2bb3c0"></i>Ocean</span>
+        <span><i style="background:#121a14;border-color:#5fbf77"></i>Forest</span>
+        <span><i style="background:#1d1519;border-color:#ff6fa8"></i>Cherry Blossom</span>
+        <span><i style="background:#0d0b14;border-color:#39ffb6"></i>Neon</span>
+        <span><i style="background:#000000;border-color:#7aa2ff"></i>OLED Black</span>
+        <span><i style="background:#fbf9f7;border-color:#d2461a"></i>Syntax Light</span>
+        <span><i style="background:#f7f1e3;border-color:#b7791f"></i>Sand</span>
+        <span><i style="background:#ffffff;border-color:#3b3b3b"></i>Paper</span>
+        <span>and 9 more</span>
+      </div>
+    </div>
+  </section>
+
+  <section id="download">
+    <div class="wrap">
+      <div class="download">
+        <img src="../favicon.svg" alt="">
+        <h2>Syntax is coming soon.</h2>
+        <p class="intro">We are still building it. As soon as Syntax is ready, you can download it here for Windows.</p>
+        <span class="btn btn-ghost" aria-disabled="true">Coming soon</span>
+              </div>
+    </div>
+  </section>
+</main>
+
+<script>
+// Markiert den Tab der Kategorie, die gerade zu sehen ist
+const tabs = [...document.querySelectorAll('.tabs a')];
+const bar = document.querySelector('.tabs');
+const mark = id => tabs.forEach(a => a.classList.toggle('on', a.hash === '#' + id));
+let tapped = 0; // kurz nach dem Tippen gilt der getippte Tab, auch ganz unten auf der Seite
+const io = new IntersectionObserver(es => es.forEach(e => {
+  if (e.isIntersecting && Date.now() - tapped > 500) mark(e.target.id);
+}), { rootMargin: '-45% 0px -50% 0px' });
+tabs.forEach(a => a.addEventListener('click', () => { tapped = Date.now(); mark(a.hash.slice(1)); }));
+tabs.forEach(a => io.observe(document.querySelector(a.hash)));
+// Leiste erst nach dem Scrollen nachziehen: jedes Scrollen während des Sprungs bricht ihn auf dem Handy ab
+let t;
+addEventListener('scroll', () => {
+  clearTimeout(t);
+  t = setTimeout(() => {
+    const on = bar.querySelector('.on');
+    if (on) bar.scrollLeft = on.offsetLeft - bar.offsetLeft - (bar.clientWidth - on.offsetWidth) / 2;
+  }, 150);
+}, { passive: true });
+</script>
+<footer>
+  <div class="wrap">
+    <span>© 2026 Syntax</span>
+    <span>syntax-editor.app</span>
+  </div>
+</footer>
+</body>
+</html>
