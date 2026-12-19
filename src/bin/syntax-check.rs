@@ -7,6 +7,7 @@
 //!   --fix      sichere Korrekturen von Rust selbst einsetzen, danach nur noch zeigen, was übrig ist
 //!   --en       Original-Meldungen auf Englisch statt Deutsch
 //!   --clippy   Clippy statt der eigenen Stil-Regeln (muss installiert sein, findet mehr)
+//!   --mcp      als MCP-Server laufen (für Claude Code, Codex …), Werkzeuge rust_check und rust_explain
 //!
 //! Exit-Code: 0 = keine Fehler, 1 = Fehler gefunden, 2 = Prüfen ging nicht.
 #![allow(dead_code)] // backend.rs wird mit der Oberfläche geteilt, hier brauchen wir nur einen Teil
@@ -15,6 +16,9 @@
 mod analyse;
 #[path = "../backend.rs"]
 mod backend;
+#[cfg(mcp)]
+#[path = "../mcp.rs"]
+mod mcp;
 #[cfg(neu)]
 #[path = "../neu.rs"]
 mod neu;
@@ -24,8 +28,13 @@ use std::path::{Path, PathBuf};
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    #[cfg(mcp)]
+    if args.iter().any(|a| a == "--mcp") {
+        mcp::server();
+        return;
+    }
     if args.iter().any(|a| a == "-h" || a == "--help") {
-        println!("syntax-check [ordner] [--fix] [--en] [--clippy]\nKurze Fehlerliste eines Rust-Projekts, eine Zeile pro Problem.\n--fix setzt sichere Korrekturen selbst ein.\n\nsyntax-check --erklaer datei:zeile   oder   datei:von-bis\nErklärt, was der Code dort tut.");
+        println!("syntax-check [ordner] [--fix] [--en] [--clippy]\nKurze Fehlerliste eines Rust-Projekts, eine Zeile pro Problem.\n--fix setzt sichere Korrekturen selbst ein.\n\nsyntax-check --erklaer datei:zeile   oder   datei:von-bis\nErklärt, was der Code dort tut.\n\nsyntax-check --mcp   als MCP-Server für Claude Code oder Codex");
         return;
     }
     if let Some(i) = args.iter().position(|a| a == "--erklaer") {

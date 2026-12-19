@@ -3,10 +3,15 @@
 // - Rust-Wissen-Vault da: die Datenbank kommt mit in die .exe (zum Weitergeben); sonst bleibt sie leer
 fn main() {
     println!("cargo::rustc-check-cfg=cfg(neu)");
+    println!("cargo::rustc-check-cfg=cfg(mcp)");
     println!("cargo:rerun-if-changed=src");
     println!("cargo:rerun-if-changed=assets/syntax.res");
     if std::path::Path::new("src/neu.rs").exists() {
         println!("cargo:rustc-cfg=neu");
+    }
+    // src/mcp.rs da: syntax-check kann `--mcp` (Server für Claude Code, Codex …)
+    if std::path::Path::new("src/mcp.rs").exists() {
+        println!("cargo:rustc-cfg=mcp");
     }
     let res = std::path::Path::new(&std::env::var("CARGO_MANIFEST_DIR").unwrap()).join("assets/syntax.res");
     if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") && res.exists() {

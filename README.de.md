@@ -89,6 +89,20 @@ Dateien zur Fehlersuche. Behebe nur die gemeldeten Zeilen und starte
 syntax-check erneut, bis "Keine Probleme." kommt.
 ```
 
+**Als MCP-Server** für Claude Code, Codex und andere MCP-Programme: `syntax-check --mcp` bietet die Werkzeuge `rust_check` (Projekt prüfen, wahlweise mit sicheren Korrekturen) und `rust_explain` (Zeilen erklären).
+
+```text
+claude mcp add syntax -s user -- C:\Pfad\zu\syntax-check.exe --mcp
+```
+
+Codex, in `~/.codex/config.toml`:
+
+```toml
+[mcp_servers.syntax]
+command = "C:\\Pfad\\zu\\syntax-check.exe"
+args = ["--mcp"]
+```
+
 ## Selbst bauen
 
 Du brauchst nur [Rust](https://rustup.rs). Clippy ist nicht nötig: Syntax prüft selbst **480 Stil-Regeln zu 272 Lints** von Clippy und Rust, auch über mehrere Zeilen, die meisten mit Korrektur per Klick: `.len() == 0` → `.is_empty()`, `== true`, `== None`, `if … { true } else { false }`, `.filter(…).next()` → `.find(…)`, `x + 0`, `x * -1` → `-x`, `std::u32::MAX` → `u32::MAX`, `3.14` → `PI`, `.unwrap_or_else(|| 0)` → `.unwrap_or(0)`, `.and_then(|x| Some(…))` → `.map(…)`, `match x { A => true, _ => false }` → `matches!`, `c >= 'a' && c <= 'z'` → `.is_ascii_lowercase()`, `println!("{}", x)` → `println!("{x}")`, `#[cfg(linux)]` → `#[cfg(target_os = "linux")]`, unnötiges `return`, `&String`/`&Vec` als Parameter, `let t = a; a = b; b = t;` → `std::mem::swap`, `let x; x = 5;` → `let x = 5;` und vieles mehr. Code mit `#[allow(clippy::…)]`, Makro-Code und der Rumpf von `macro_rules!` bleiben in Ruhe. Wer Clippy installiert hat, kann es in den Einstellungen zuschalten.
