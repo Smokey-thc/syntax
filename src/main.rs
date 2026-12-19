@@ -380,7 +380,7 @@ const EN: &[(&str, &str)] = &[
     ("Clippy zusätzlich nutzen", "Also use Clippy"),
     ("Syntax prüft den Stil schon selbst. Mit Clippy (falls installiert) kommen noch viele Regeln dazu", "Syntax already checks style itself. Clippy (if installed) adds many more rules"),
     ("Erklär-Hinweise im Code", "Explanation hints in code"), ("Graue Erklärung hinter der Zeile, nie in der Datei", "Grey note after the line, never in the file"),
-    ("Rust-Datenbank", "Rust database"), ("Ordner mit methoden.json und syntax.json", "Folder with methoden.json and syntax.json"),
+    ("Rust-Datenbank", "Rust database"), (" (in Syntax eingebaut)", " (built into Syntax)"), ("Ordner mit methoden.json und syntax.json", "Folder with methoden.json and syntax.json"),
     ("Neu laden", "Reload"), ("Funktionen geladen", "functions loaded"),
     ("Später kommt die Datenbank von api.syntax-editor.app.", "Later the database comes from api.syntax-editor.app."),
     ("Klick auf ein Kürzel und drück die neue Kombi. Esc bricht ab.", "Click a shortcut and press the new keys. Esc cancels."),
@@ -2497,7 +2497,7 @@ impl App {
             });
             self.ensure_wissen();
             let (text, col) = match &self.wissen {
-                Some(Ok(w)) => (format!("{} {} {}", ic::CHECK_CIRCLE, w.methoden, tr("Funktionen geladen")), t.fg),
+                Some(Ok(w)) => (format!("{} {} {}{}", ic::CHECK_CIRCLE, w.methoden, tr("Funktionen geladen"), if w.eingebaut { tr(" (in Syntax eingebaut)") } else { "" }), t.fg),
                 Some(Err(e)) => (format!("{} {e}", ic::WARNING), t.red),
                 None => (String::new(), t.dim),
             };

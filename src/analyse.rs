@@ -30,7 +30,14 @@ pub struct Wissen {
     syntax: HashMap<String, String>,          // "for" / "?" -> Wirkung
     fehler: HashMap<String, (String, String)>, // "E0382" -> (Kurzfassung, Erklärung) aus den Vault-Notizen
     pub methoden: usize,
+    /// aus der .exe statt aus dem Ordner (der Ordner fehlte)
+    pub eingebaut: bool,
 }
+
+/// Beim Bauen eingepackte Datenbank (build.rs); leer, wenn beim Bauen kein Vault da war
+const EIN_METHODEN: &str = include_str!(concat!(env!("OUT_DIR"), "/methoden.json"));
+const EIN_SYNTAX: &str = include_str!(concat!(env!("OUT_DIR"), "/syntax.json"));
+const EIN_FEHLER: &str = include_str!(concat!(env!("OUT_DIR"), "/fehler.json"));
 
 /// Typen, die beim Raten einer Methode zuerst zählen (".push()" ist meistens Vec::push)
 const BELIEBT: &[&str] = &[
@@ -252,11 +259,16 @@ impl Wissen {
 
     /// Liest methoden.json und syntax.json aus dem Datenbank-Ordner.
     pub fn laden(dir: &Path) -> Result<Wissen, String> {
+        let eingebaut = !dir.join("methoden.json").exists() && !EIN_METHODEN.is_empty();
         let lies = |name: &str| -> Result<Value, String> {
-            let text = std::fs::read_to_string(dir.join(name)).map_err(|e| format!("{name}: {e}"))?;
+            let text = match (eingebaut, name) {
+                (true, "methoden.json") => EIN_METHODEN.to_owned(),
+                (true, _) => EIN_SYNTAX.to_owned(),
+                _ => std::fs::read_to_string(dir.join(name)).map_err(|e| format!("{name}: {e}"))?,
+            };
             serde_json::from_str(&text).map_err(|e| format!("{name}: {e}"))
         };
-        let mut w = Wissen::default();
+        let mut w = Wissen { eingebaut, ..Wissen::default() };
         for m in lies("methoden.json")?.as_array().into_iter().flatten() {
             let (Some(id), Some(wirkung)) = (m["id"].as_str(), m["wirkung"].as_str()) else { continue };
             let teile: Vec<&str> = id.split("::").collect();
@@ -279,7 +291,12 @@ impl Wissen {
             let (Some(z), Some(wirkung)) = (s["zeichen"].as_str(), s["wirkung"].as_str()) else { continue };
             w.syntax.entry(z.to_owned()).or_insert_with(|| wirkung.to_owned());
         }
-        w.fehler = fehlercodes(dir);
+        w.fehler = if eingebaut {
+            let fehler: HashMap<String, (String, String)> = serde_json::from_str(EIN_FEHLER).unwrap_or_default();
+            fehler
+        } else {
+            fehlercodes(dir)
+        };
         Ok(w)
     }
 
@@ -1485,6 +1502,18 @@ pub(crate) mod tests {
         assert_eq!(w.fehlercode("E0499"), Some(("Zweimal veränderbar geliehen.", "Zweimal veränderbar geliehen.")));
         assert_eq!(w.fehlercode("Vec"), None, "nur Fehlercode-Notizen");
         assert_eq!(w.fehlercode("E9999"), None);
+        assert!(!w.eingebaut, "Ordner da: der Ordner zählt");
+    }
+
+    #[test]
+    fn eingebaute_datenbank_wenn_ordner_fehlt() {
+        let w = Wissen::laden(Path::new("gibt-es-nicht-xyz"));
+        if EIN_METHODEN.is_empty() {
+            assert!(w.is_err(), "ohne Vault beim Bauen bleibt es beim Fehler");
+        } else {
+            let w = w.unwrap();
+            assert!(w.eingebaut && w.methoden > 1000 && w.fehlercode("E0382").is_some());
+        }
     }
 
     #[test]
