@@ -125,6 +125,8 @@ cargo build --release
 
 Afterwards `syntax.exe` (the editor) and `syntax-check.exe` are in `target/release`.
 
+To build the installer (needs [Inno Setup 6](https://jrsoftware.org/isinfo.php)): raise `version` in `Cargo.toml`, then run `powershell -ExecutionPolicy Bypass -File installer\bauen.ps1`. `Syntax-Setup.exe` and `version.json` from `target/installer` belong on the website, the setup file first. Every running Syntax then offers the update.
+
 The analyzer reads its knowledge base (`methoden.json`, `syntax.json` and `index.json` with the error code notes next to it) from `Documents\Rust Wissen Vault\_daten`. You can change the folder under **Settings › Analysis**. Without the knowledge base everything works except the explanations and autocomplete.
 
 ## Layout
@@ -172,7 +174,7 @@ The analyzer reads its knowledge base (`methoden.json`, `syntax.json` and `index
 - [ ] Load the knowledge base from a server: `api.syntax-editor.app`
 - [ ] Plugin store at `plugins.syntax-editor.app`
 - [ ] Support for **Python**, **JavaScript** and **C#**
-- [ ] Download and updates through the website
+- [x] Installer and one-click updates (only asks syntax-editor.app for the latest version; can be turned off in the settings)
 - [ ] Legal notice and privacy policy for the website
 
 ## Credits
