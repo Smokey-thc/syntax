@@ -1,22 +1,23 @@
-﻿; Installer für Syntax und syntax-check. Bauen: powershell -File installer\bauen.ps1
+﻿; Installer für Syntax und syntax-check. Enthält Syntax nicht, sondern holt sich immer die neueste Version von der Website:
+; version.json sagt welche, Syntax-<Version>.zip ist das Paket. Für ein Update bleibt der Installer also, wie er ist.
+; Bauen (nur nach Änderungen hier): powershell -File installer\bauen.ps1 -Installer
 ; Installiert nur für den angemeldeten Benutzer, darum ohne Admin-Rechte.
-#define Version ReadIni(SourcePath + "\..\Cargo.toml", "package", "version")
 ; zum Testen neben einem echten Syntax: ISCC /DName=SyntaxTest
 #ifndef Name
   #define Name "Syntax"
 #endif
-#ifndef Exen
-  #define Exen "..\target\installer\release"
+; zum Testen: ISCC /DSeite=http://127.0.0.1:8123
+#ifndef Seite
+  #define Seite "https://syntax-editor.app"
 #endif
 
 [Setup]
 AppId={{7B0C2B0E-5E0B-4C1A-9A57-3D2F6A3E51C4}{#Name == "Syntax" ? "" : Name}
 AppName={#Name}
-AppVersion={#Version}
-AppVerName=Syntax {#Version}
+AppVerName=Syntax
 AppPublisher=Smokey-thc
 AppPublisherURL=https://syntax-editor.app
-VersionInfoVersion={#Version}
+VersionInfoVersion=2.0.0
 PrivilegesRequired=lowest
 DefaultDirName={autopf}\{#Name}
 ArchitecturesAllowed=x64compatible
@@ -29,6 +30,8 @@ ShowLanguageDialog=no
 ; laufende .exe werden in Beiseite() umbenannt, nichts muss beendet werden
 CloseApplications=no
 ChangesEnvironment=yes
+; .zip kann nur "full"
+ArchiveExtraction=full
 Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern dark hidebevels
@@ -58,6 +61,10 @@ de.Zustand1=an
 en.Zustand1=on
 de.Laeuft=Syntax wird installiert …
 en.Laeuft=Installing Syntax …
+de.Laedt=Die neueste Version wird geladen …
+en.Laedt=Downloading the latest version …
+de.Ladefehler=Syntax konnte nicht geladen werden. Bist du mit dem Internet verbunden?
+en.Ladefehler=Syntax could not be downloaded. Are you connected to the internet?
 de.Fertig=Syntax ist installiert.
 en.Fertig=Syntax is installed.
 de.Rust=Rust fehlt noch auf diesem PC. Ohne Rust findet Syntax keine Compiler-Fehler. Du bekommst es auf rustup.rs.
@@ -68,11 +75,11 @@ de.Offen=Syntax oder syntax-check läuft noch, vielleicht auch als MCP-Server in
 en.Offen=Syntax or syntax-check is still running, maybe as an MCP server in Claude Code or Codex.%n%nPlease close these programs and try again.
 
 [Files]
-; Bilder zuerst: sonst muss der Installer für sie erst beide .exe entpacken
 Source: "bilder\*.png"; Flags: dontcopy
-Source: "{#Exen}\syntax.exe"; DestDir: "{app}"; DestName: "Syntax.exe"; Flags: ignoreversion; BeforeInstall: Beiseite('Syntax.exe')
-Source: "{#Exen}\syntax-check.exe"; DestDir: "{app}"; Flags: ignoreversion; BeforeInstall: Beiseite('syntax-check.exe')
-Source: "..\LICENSE.md"; DestDir: "{app}"; Flags: ignoreversion
+; aus dem geladenen Paket, siehe Holen()
+Source: "{tmp}\paket\Syntax.exe"; DestDir: "{app}"; Flags: external ignoreversion; BeforeInstall: Beiseite('Syntax.exe')
+Source: "{tmp}\paket\syntax-check.exe"; DestDir: "{app}"; Flags: external ignoreversion; BeforeInstall: Beiseite('syntax-check.exe')
+Source: "{tmp}\paket\LICENSE.md"; DestDir: "{app}"; Flags: external ignoreversion
 
 [Icons]
 Name: "{autoprograms}\{#Name}"; Filename: "{app}\Syntax.exe"
@@ -97,6 +104,8 @@ var
   WillDesktopIcon, WillPfad: Boolean;
   Installieren, Starten, Schliessen: TBitmapButton;
   Spur, Balken: TBitmapImage;
+  Version: String;
+  Laedt, Abbruch, Geholt: Boolean;
 
 function DwmSetWindowAttribute(Fenster: HWND; Was: DWORD; var Wert: DWORD; Groesse: DWORD): Integer;
   external 'DwmSetWindowAttribute@dwmapi.dll stdcall delayload';
@@ -288,6 +297,116 @@ begin
   Schliessen := NeuerKnopf('schliessen', SetupMessage(msgButtonFinish), (BREITE + 220 + 12 - 130) div 2, 306, 130, @InstallierenKlick);
 end;
 
+{ "name":"wert" aus version.json; nur Zeichen aus `Erlaubt`, denn der Wert landet in Adresse und Dateiname }
+function Feld(Json, Name, Erlaubt: String): String;
+var
+  I: Integer;
+begin
+  Result := '';
+  I := Pos('"' + Name + '":"', Json);
+  if I = 0 then
+    exit;
+  I := I + Length(Name) + 4;
+  while (I <= Length(Json)) and (Json[I] <> '"') do begin
+    if Pos(Json[I], Erlaubt) = 0 then begin
+      Result := '';
+      exit;
+    end;
+    Result := Result + Json[I];
+    I := I + 1;
+  end;
+end;
+
+procedure Fortschritt(Stand, Ganz: Int64);
+begin
+  if Ganz > 0 then
+    Balken.Width := Round(Spur.Width * (Stand * 1.0 / Ganz));
+end;
+
+function BeimLaden(const Url, Datei: String; const Stand, Ganz: Int64): Boolean;
+begin
+  if Datei = 'paket.zip' then
+    Fortschritt(Stand, Ganz);
+  Result := not Abbruch;
+end;
+
+procedure Holen;
+var
+  Text: AnsiString;
+  Json, Summe: String;
+begin
+  DownloadTemporaryFile('{#Seite}/version.json', 'version.json', '', @BeimLaden);
+  if not LoadStringFromFile(ExpandConstant('{tmp}\version.json'), Text) then
+    RaiseException('version.json');
+  Json := String(Text);
+  StringChangeEx(Json, ' ', '', True);
+  Version := Feld(Json, 'version', '0123456789.');
+  Summe := Feld(Json, 'paket', '0123456789abcdef');
+  if (Version = '') or (Length(Summe) <> 64) then
+    RaiseException('version.json');
+  { lädt und bricht ab, wenn die Prüfsumme nicht passt }
+  DownloadTemporaryFile('{#Seite}/Syntax-' + Version + '.zip', 'paket.zip', Summe, @BeimLaden);
+  ExtractArchive(ExpandConstant('{tmp}\paket.zip'), ExpandConstant('{tmp}\paket'), '', True, nil);
+end;
+
+{ Alle Bedienelemente der Startseite; beim Laden machen sie dem Balken Platz }
+procedure StartSeite(An: Boolean);
+begin
+  DesktopHaken.Visible := An;
+  DesktopText.Visible := An;
+  PfadHaken.Visible := An;
+  PfadText.Visible := An;
+  Installieren.Visible := An;
+end;
+
+function HolenMitAnzeige: Boolean;
+begin
+  Result := Geholt;
+  while not Result do begin
+    StartSeite(False);
+    Zeile.Caption := CustomMessage('Laedt');
+    Balken.Width := 0;
+    Spur.Visible := True;
+    Balken.Visible := True;
+    Laedt := True;
+    Abbruch := False;
+    try
+      Holen;
+      Result := True;
+    except
+      Log('Laden: ' + GetExceptionMessage);
+      if not Abbruch then
+        if SuppressibleMsgBox(CustomMessage('Ladefehler') + #13#10#13#10 + GetExceptionMessage, mbError, MB_RETRYCANCEL, IDCANCEL) = IDRETRY then begin
+          Laedt := False;
+          continue;
+        end;
+    end;
+    Laedt := False;
+    if not Result then begin
+      Spur.Visible := False;
+      Balken.Visible := False;
+      Zeile.Caption := CustomMessage('Zeile');
+      StartSeite(True);
+      exit;
+    end;
+  end;
+  Geholt := True;
+end;
+
+function NextButtonClick(Seite: Integer): Boolean;
+begin
+  Result := (Seite <> wpWelcome) or (not Laedt and HolenMitAnzeige);
+end;
+
+{ Fenster beim Laden geschlossen: erst das Laden abbrechen }
+procedure CancelButtonClick(Seite: Integer; var Cancel, Confirm: Boolean);
+begin
+  if Laedt then begin
+    Abbruch := True;
+    Cancel := False;
+  end;
+end;
+
 procedure NeuStarten;
 var
   Ordner: String;
@@ -309,11 +428,7 @@ end;
 
 procedure CurPageChanged(Seite: Integer);
 begin
-  DesktopHaken.Visible := Seite = wpWelcome;
-  DesktopText.Visible := Seite = wpWelcome;
-  PfadHaken.Visible := Seite = wpWelcome;
-  PfadText.Visible := Seite = wpWelcome;
-  Installieren.Visible := Seite = wpWelcome;
+  StartSeite(Seite = wpWelcome);
   Spur.Visible := (Seite = wpPreparing) or (Seite = wpInstalling);
   Balken.Visible := Spur.Visible;
   Starten.Visible := Seite = wpFinished;
@@ -335,15 +450,17 @@ end;
 
 procedure CurStepChanged(Schritt: TSetupStep);
 begin
+  if Schritt <> ssPostInstall then
+    exit;
   { löscht nur, was nicht mehr läuft; der Rest geht beim nächsten Update }
-  if Schritt = ssPostInstall then
-    DelTree(ExpandConstant('{app}\*.alt'), False, True, False);
+  DelTree(ExpandConstant('{app}\*.alt'), False, True, False);
+  { die Version steht erst nach dem Laden fest: für die Liste der installierten Apps }
+  RegWriteStringValue(HKCU, ExpandConstant('Software\Microsoft\Windows\CurrentVersion\Uninstall\{#SetupSetting("AppId")}_is1'), 'DisplayVersion', Version);
 end;
 
 procedure CurInstallProgressChanged(Stand, Ganz: Integer);
 begin
-  if Ganz > 0 then
-    Balken.Width := Round(Spur.Width * (Stand * 1.0 / Ganz));
+  Fortschritt(Stand, Ganz);
 end;
 
 { Abgebrochen, bevor die neue .exe da war: die beiseitegelegte zurückholen }
