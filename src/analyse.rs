@@ -7,11 +7,15 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::LazyLock;
 
+#[path = "englisch.rs"]
+mod englisch;
+
 /// Ein Eintrag aus methoden.json, nur was wir anzeigen.
 #[derive(Clone)]
 struct Methode {
     typ: String,
     wirkung: String,
+    doku: String, // dasselbe auf Englisch
     kategorie: String,
 }
 
@@ -32,6 +36,15 @@ pub struct Wissen {
     pub methoden: usize,
     /// aus der .exe statt aus dem Ordner (der Ordner fehlte)
     pub eingebaut: bool,
+    /// Erklärungen auf Englisch statt Deutsch
+    pub englisch: bool,
+}
+
+/// Text in der gewählten Sprache; nur der gebrauchte wird gebaut
+macro_rules! satz {
+    ($w:expr, $de:literal, $en:literal $(, $arg:expr)*) => {
+        if $w.englisch { format!($en $(, $arg)*) } else { format!($de $(, $arg)*) }
+    };
 }
 
 /// Beim Bauen eingepackte Datenbank (build.rs); leer, wenn beim Bauen kein Vault da war
@@ -48,68 +61,69 @@ const BELIEBT: &[&str] = &[
 /// Häufige Crates (Discord-Bots, Web, async), die nicht in der Std-Datenbank stehen.
 /// Schlüssel wie bei Pfad-Aufrufen die letzten zwei Teile ("tokio::spawn", "Shard::new"), ein Typname ("Intents"),
 /// ein Attribut ("#[tokio::main]") oder eine Methode (".json()", nur wenn die Std-Datenbank sie nicht kennt).
-const CRATES: &[(&str, &str, &str)] = &[
+/// Zuletzt die Crates, aus denen es kommen muss (neu.rs prüft das; leer = immer richtig).
+const CRATES: &[(&str, &str, &str, &[&str])] = &[
     // tokio
-    ("#[tokio::main]", "startet die async-Laufzeit von tokio, damit `main` async sein darf", "thread"),
-    ("#[tokio::test]", "Test, der in der async-Laufzeit von tokio läuft", "pruefen"),
-    ("tokio::spawn", "startet eine async-Aufgabe, die nebenher läuft", "thread"),
-    ("signal::ctrl_c", "wartet, bis Strg+C gedrückt wird", "eingabe"),
-    ("time::sleep", "wartet async die angegebene Zeit, ohne den Thread zu blockieren", "zeit"),
-    ("tokio::select", "wartet auf mehrere Futures und nimmt das, das zuerst fertig ist", "thread"),
-    ("tokio::join", "wartet auf mehrere Futures gleichzeitig, bis alle fertig sind", "thread"),
-    ("task::spawn_blocking", "führt blockierenden Code in einem eigenen Thread aus", "thread"),
-    ("time::interval", "Taktgeber, der in festen Abständen weiterläuft", "zeit"),
-    ("mpsc::channel", "legt einen Kanal an, um Nachrichten zwischen Aufgaben zu schicken", "synchronisation"),
+    ("#[tokio::main]", "startet die async-Laufzeit von tokio, damit `main` async sein darf", "thread", &["tokio"]),
+    ("#[tokio::test]", "Test, der in der async-Laufzeit von tokio läuft", "pruefen", &["tokio"]),
+    ("tokio::spawn", "startet eine async-Aufgabe, die nebenher läuft", "thread", &["tokio"]),
+    ("signal::ctrl_c", "wartet, bis Strg+C gedrückt wird", "eingabe", &["tokio"]),
+    ("time::sleep", "wartet async die angegebene Zeit, ohne den Thread zu blockieren", "zeit", &["tokio"]),
+    ("tokio::select", "wartet auf mehrere Futures und nimmt das, das zuerst fertig ist", "thread", &["tokio"]),
+    ("tokio::join", "wartet auf mehrere Futures gleichzeitig, bis alle fertig sind", "thread", &["tokio"]),
+    ("task::spawn_blocking", "führt blockierenden Code in einem eigenen Thread aus", "thread", &["tokio"]),
+    ("time::interval", "Taktgeber, der in festen Abständen weiterläuft", "zeit", &["tokio"]),
+    ("mpsc::channel", "legt einen Kanal an, um Nachrichten zwischen Aufgaben zu schicken", "synchronisation", &["tokio"]),
     // twilight
-    ("Shard::new", "baut die Verbindung zum Discord-Gateway (Bot-Token und Intents)", "netzwerk"),
-    ("Shard", "Verbindung zum Discord-Gateway, über die die Ereignisse kommen", "netzwerk"),
-    ("ShardId", "Nummer der Gateway-Verbindung (bei kleinen Bots nur eine)", "netzwerk"),
-    ("Intents", "legt fest, welche Discord-Ereignisse der Bot bekommt", "netzwerk"),
-    ("GatewayIntents", "legt fest, welche Discord-Ereignisse der Bot bekommt", "netzwerk"),
-    ("Event", "ein Ereignis von Discord, z. B. neue Nachricht oder Mitglied beigetreten", "netzwerk"),
+    ("Shard::new", "baut die Verbindung zum Discord-Gateway (Bot-Token und Intents)", "netzwerk", &["twilight_gateway", "twilight_model"]),
+    ("Shard", "Verbindung zum Discord-Gateway, über die die Ereignisse kommen", "netzwerk", &["twilight_gateway", "twilight_model"]),
+    ("ShardId", "Nummer der Gateway-Verbindung (bei kleinen Bots nur eine)", "netzwerk", &["twilight_gateway", "twilight_model"]),
+    ("Intents", "legt fest, welche Discord-Ereignisse der Bot bekommt", "netzwerk", &["twilight_gateway", "twilight_model"]),
+    ("GatewayIntents", "legt fest, welche Discord-Ereignisse der Bot bekommt", "netzwerk", &["twilight_gateway", "twilight_model"]),
+    ("Event", "ein Ereignis von Discord, z. B. neue Nachricht oder Mitglied beigetreten", "netzwerk", &["twilight_gateway", "twilight_model"]),
     // serenity / poise
-    ("Client::builder", "baut den Discord-Client aus Token und Intents", "netzwerk"),
-    ("EventHandler", "Trait mit den Funktionen, die bei Discord-Ereignissen aufgerufen werden", "netzwerk"),
-    ("#[async_trait]", "erlaubt async-Funktionen in Traits", "sonstiges"),
-    ("#[poise::command]", "macht die Funktion zu einem Discord-Befehl", "netzwerk"),
-    ("Framework::builder", "baut das Befehls-Framework des Bots", "netzwerk"),
+    ("Client::builder", "baut den Discord-Client aus Token und Intents", "netzwerk", &["serenity", "poise"]),
+    ("EventHandler", "Trait mit den Funktionen, die bei Discord-Ereignissen aufgerufen werden", "netzwerk", &["serenity", "poise"]),
+    ("#[async_trait]", "erlaubt async-Funktionen in Traits", "sonstiges", &["async_trait", "serenity", "poise"]),
+    ("#[poise::command]", "macht die Funktion zu einem Discord-Befehl", "netzwerk", &["serenity", "poise"]),
+    ("Framework::builder", "baut das Befehls-Framework des Bots", "netzwerk", &["serenity", "poise"]),
     // reqwest
-    ("Client::new", "legt einen HTTP-Client an, der Verbindungen wiederverwendet", "netzwerk"),
-    ("reqwest::get", "schickt eine GET-Anfrage an die URL", "netzwerk"),
-    (".json()", "liest die Antwort als JSON oder hängt JSON an die Anfrage", "umwandeln"),
-    (".bearer_auth()", "setzt den Authorization-Header mit Token", "netzwerk"),
-    (".header()", "setzt einen HTTP-Header der Anfrage", "netzwerk"),
-    (".error_for_status()", "macht aus HTTP-Fehlern (4xx/5xx) einen Err", "fehlerbehandlung"),
-    (".multipart()", "hängt Dateien und Felder als Formular an die Anfrage", "netzwerk"),
+    ("Client::new", "legt einen HTTP-Client an, der Verbindungen wiederverwendet", "netzwerk", &["reqwest"]),
+    ("reqwest::get", "schickt eine GET-Anfrage an die URL", "netzwerk", &["reqwest"]),
+    (".json()", "liest die Antwort als JSON oder hängt JSON an die Anfrage", "umwandeln", &["reqwest"]),
+    (".bearer_auth()", "setzt den Authorization-Header mit Token", "netzwerk", &["reqwest"]),
+    (".header()", "setzt einen HTTP-Header der Anfrage", "netzwerk", &["reqwest"]),
+    (".error_for_status()", "macht aus HTTP-Fehlern (4xx/5xx) einen Err", "fehlerbehandlung", &["reqwest"]),
+    (".multipart()", "hängt Dateien und Felder als Formular an die Anfrage", "netzwerk", &["reqwest"]),
     // serde und derive
-    ("#[serde]", "steuert, wie serde dieses Feld oder diesen Typ liest und schreibt", "umwandeln"),
-    ("#[derive(Debug)]", "der Typ kann mit {:?} ausgegeben werden", "ausgabe"),
-    ("#[derive(Clone)]", "der Typ kann mit .clone() kopiert werden", "erstellen"),
-    ("#[derive(Copy)]", "der Typ wird beim Zuweisen kopiert statt verschoben", "speicher"),
-    ("#[derive(Default)]", "der Typ bekommt Standardwerte mit Default::default()", "erstellen"),
-    ("#[derive(PartialEq)]", "der Typ kann mit == verglichen werden", "vergleichen"),
-    ("#[derive(Eq)]", "der Vergleich mit == ist immer eindeutig", "vergleichen"),
-    ("#[derive(Hash)]", "der Typ kann Schlüssel in einer HashMap sein", "sonstiges"),
-    ("#[derive(Serialize)]", "der Typ kann in JSON und andere Formate geschrieben werden", "umwandeln"),
-    ("#[derive(Deserialize)]", "der Typ kann aus JSON und anderen Formaten gelesen werden", "umwandeln"),
-    ("serde_json::from_str", "liest JSON-Text in einen Rust-Wert", "umwandeln"),
-    ("serde_json::to_string", "schreibt einen Rust-Wert als JSON-Text", "umwandeln"),
-    ("serde_json::to_string_pretty", "schreibt einen Rust-Wert als eingerückten JSON-Text", "umwandeln"),
-    ("serde_json::from_value", "wandelt einen JSON-Wert in einen Rust-Typ um", "umwandeln"),
-    ("serde_json::json", "baut einen JSON-Wert direkt im Code", "erstellen"),
+    ("#[serde]", "steuert, wie serde dieses Feld oder diesen Typ liest und schreibt", "umwandeln", &["serde"]),
+    ("#[derive(Debug)]", "der Typ kann mit {:?} ausgegeben werden", "ausgabe", &[]),
+    ("#[derive(Clone)]", "der Typ kann mit .clone() kopiert werden", "erstellen", &[]),
+    ("#[derive(Copy)]", "der Typ wird beim Zuweisen kopiert statt verschoben", "speicher", &[]),
+    ("#[derive(Default)]", "der Typ bekommt Standardwerte mit Default::default()", "erstellen", &[]),
+    ("#[derive(PartialEq)]", "der Typ kann mit == verglichen werden", "vergleichen", &[]),
+    ("#[derive(Eq)]", "der Vergleich mit == ist immer eindeutig", "vergleichen", &[]),
+    ("#[derive(Hash)]", "der Typ kann Schlüssel in einer HashMap sein", "sonstiges", &[]),
+    ("#[derive(Serialize)]", "der Typ kann in JSON und andere Formate geschrieben werden", "umwandeln", &["serde"]),
+    ("#[derive(Deserialize)]", "der Typ kann aus JSON und anderen Formaten gelesen werden", "umwandeln", &["serde"]),
+    ("serde_json::from_str", "liest JSON-Text in einen Rust-Wert", "umwandeln", &["serde_json"]),
+    ("serde_json::to_string", "schreibt einen Rust-Wert als JSON-Text", "umwandeln", &["serde_json"]),
+    ("serde_json::to_string_pretty", "schreibt einen Rust-Wert als eingerückten JSON-Text", "umwandeln", &["serde_json"]),
+    ("serde_json::from_value", "wandelt einen JSON-Wert in einen Rust-Typ um", "umwandeln", &["serde_json"]),
+    ("serde_json::json", "baut einen JSON-Wert direkt im Code", "erstellen", &["serde_json"]),
     // anyhow, dotenvy, chrono, rand
-    ("anyhow::bail", "bricht die Funktion mit einem Fehler ab", "fehlerbehandlung"),
-    ("anyhow::anyhow", "baut einen Fehler aus einem Text", "fehlerbehandlung"),
-    (".context()", "hängt eine Beschreibung an den Fehler", "fehlerbehandlung"),
-    (".with_context()", "hängt eine Beschreibung an den Fehler, erst wenn er passiert", "fehlerbehandlung"),
-    ("dotenvy::dotenv", "lädt Variablen aus der .env-Datei (z. B. das Bot-Token)", "datei_lesen"),
-    ("dotenvy::var", "liest eine Variable aus der Umgebung oder der .env-Datei", "lesen"),
-    ("Utc::now", "die aktuelle Zeit in UTC", "zeit"),
-    ("Local::now", "die aktuelle Zeit in der eigenen Zeitzone", "zeit"),
-    ("rand::rng", "Zufallsgenerator des aktuellen Threads", "mathe"),
-    ("rand::thread_rng", "Zufallsgenerator des aktuellen Threads", "mathe"),
-    (".random_range()", "Zufallszahl aus dem Bereich", "mathe"),
-    (".gen_range()", "Zufallszahl aus dem Bereich", "mathe"),
+    ("anyhow::bail", "bricht die Funktion mit einem Fehler ab", "fehlerbehandlung", &["anyhow"]),
+    ("anyhow::anyhow", "baut einen Fehler aus einem Text", "fehlerbehandlung", &["anyhow"]),
+    (".context()", "hängt eine Beschreibung an den Fehler", "fehlerbehandlung", &["anyhow"]),
+    (".with_context()", "hängt eine Beschreibung an den Fehler, erst wenn er passiert", "fehlerbehandlung", &["anyhow"]),
+    ("dotenvy::dotenv", "lädt Variablen aus der .env-Datei (z. B. das Bot-Token)", "datei_lesen", &["dotenvy"]),
+    ("dotenvy::var", "liest eine Variable aus der Umgebung oder der .env-Datei", "lesen", &["dotenvy"]),
+    ("Utc::now", "die aktuelle Zeit in UTC", "zeit", &["chrono"]),
+    ("Local::now", "die aktuelle Zeit in der eigenen Zeitzone", "zeit", &["chrono"]),
+    ("rand::rng", "Zufallsgenerator des aktuellen Threads", "mathe", &["rand"]),
+    ("rand::thread_rng", "Zufallsgenerator des aktuellen Threads", "mathe", &["rand"]),
+    (".random_range()", "Zufallszahl aus dem Bereich", "mathe", &["rand"]),
+    (".gen_range()", "Zufallszahl aus dem Bereich", "mathe", &["rand"]),
 ];
 
 /// Makros, die in der Datenbank nicht als Methode stehen
@@ -279,7 +293,7 @@ impl Wissen {
                 let schreibt = ["write", "create", "remove", "rename", "copy", "set_len", "write_all"];
                 kategorie = if schreibt.iter().any(|s| name.starts_with(s)) { "datei_schreiben" } else { "datei_lesen" }.into();
             }
-            let methode = Methode { typ: m["typ"].as_str().unwrap_or("").to_owned(), wirkung: wirkung.to_owned(), kategorie };
+            let methode = Methode { typ: m["typ"].as_str().unwrap_or("").to_owned(), wirkung: wirkung.to_owned(), doku: m["doku"].as_str().unwrap_or(wirkung).to_owned(), kategorie };
             let kurz = teile[teile.len().saturating_sub(2)..].join("::");
             w.nach_pfad.entry(kurz).or_insert_with(|| methode.clone());
             w.nach_name.entry(name.to_owned()).or_default().push(methode);
@@ -305,6 +319,15 @@ impl Wissen {
         self.fehler.get(code).map(|(k, e)| (k.as_str(), e.as_str()))
     }
 
+    /// Fester Text in der gewählten Sprache
+    fn t<'a>(&self, de: &'a str) -> &'a str {
+        if self.englisch { englisch::en(de) } else { de }
+    }
+
+    fn wirkung<'a>(&self, m: &'a Methode) -> &'a str {
+        if self.englisch { &m.doku } else { &m.wirkung }
+    }
+
     fn methode(&self, name: &str) -> Option<&Methode> {
         self.methode_mit(name, "")
     }
@@ -325,16 +348,17 @@ impl Wissen {
         let mut names: Vec<&String> = self.nach_name.keys().filter(|n| n.starts_with(prefix) && n.as_str() != prefix).collect();
         let beliebt = |n: &str| self.nach_name[n].iter().any(|m| BELIEBT.contains(&m.typ.as_str()));
         names.sort_by_key(|n| (!beliebt(n), n.len(), n.as_str()));
-        names.into_iter().take(max).filter_map(|n| Some((n.as_str(), self.methode(n)?.wirkung.as_str()))).collect()
+        names.into_iter().take(max).filter_map(|n| Some((n.as_str(), self.wirkung(self.methode(n)?)))).collect()
     }
 
     /// Wie `zeile`, aber mit Blick auf die ganze Datei (mit neu.rs: Methoden nach dem sichtbaren Typ erklären).
-    pub fn zeile_in(&self, line: &str, datei: &str) -> Vec<Hinweis> {
+    /// `ort`: Projektordner und Pfad der Datei darin, dann zählen auch Typen aus anderen Dateien.
+    pub fn zeile_in(&self, line: &str, datei: &str, ort: Option<(&Path, &str)>) -> Vec<Hinweis> {
         #[cfg(neu)]
-        return crate::neu::zeile(self, line, datei);
+        return crate::neu::zeile(self, line, datei, ort);
         #[cfg(not(neu))]
         {
-            let _ = datei;
+            let _ = (datei, ort);
             self.zeile(line)
         }
     }
@@ -342,16 +366,34 @@ impl Wissen {
     /// Die Methode `name` genau von Typ `typ`: (Wirkung, Kategorie)
     #[cfg(neu)]
     pub fn methode_von(&self, name: &str, typ: &str) -> Option<(&str, &str)> {
-        self.nach_name.get(name)?.iter().find(|m| m.typ == typ).map(|m| (m.wirkung.as_str(), m.kategorie.as_str()))
+        self.nach_name.get(name)?.iter().find(|m| m.typ == typ).map(|m| (self.wirkung(m), m.kategorie.as_str()))
     }
 
     /// Alle Typen, die eine Methode `name` haben, häufige zuerst
     #[cfg(neu)]
     pub fn methoden_typen(&self, name: &str) -> Vec<&str> {
-        let mut t: Vec<&str> = self.nach_name.get(name).map(|v| v.iter().map(|m| m.typ.as_str()).collect()).unwrap_or_default();
+        let mut t: Vec<&str> = self.nach_name.get(name).map(|v| v.iter().map(|m| m.typ.as_str()).filter(|t| !t.is_empty()).collect()).unwrap_or_default();
         t.sort_by_key(|x| BELIEBT.iter().position(|b| b == x).unwrap_or(usize::MAX));
         t.dedup();
         t
+    }
+
+    /// Methoden der Typen `typen` (in dieser Reihenfolge), die mit `prefix` anfangen
+    #[cfg(neu)]
+    pub fn methoden_mit(&self, prefix: &str, typen: &[String]) -> Vec<(&str, &str)> {
+        fn platz<'a>(w: &Wissen, v: &'a [Methode], typen: &[String]) -> Option<(usize, &'a str)> {
+            v.iter().filter_map(|m| typen.iter().position(|t| *t == m.typ).map(|p| (p, w.wirkung(m)))).min_by_key(|(p, _)| *p)
+        }
+        let mut out: Vec<(usize, &str, &str)> = self.nach_name.iter().filter(|(n, _)| n.starts_with(prefix)).filter_map(|(n, v)| platz(self, v, typen).map(|(p, w)| (p, n.as_str(), w))).collect();
+        out.sort_by_key(|(p, n, _)| (*p, n.len(), *n));
+        out.into_iter().map(|(_, n, w)| (n, w)).collect()
+    }
+
+    /// Crates, aus denen ein Hinweis stammen muss, damit er stimmt; None: kein Crate-Hinweis
+    #[cfg(neu)]
+    pub fn crate_herkunft(&self, h: &Hinweis) -> Option<&'static [&'static str]> {
+        let code = h.code.trim_end_matches('!');
+        CRATES.iter().find(|c| c.0 == code && self.t(c.1) == h.text).map(|c| c.3).filter(|c| !c.is_empty())
     }
 
     /// Erklärt eine Zeile. Kommentare und Textinhalte werden nicht als Code gelesen.
@@ -366,37 +408,49 @@ impl Wissen {
         let trimmed = code.trim_start().trim_start_matches("pub ").trim_start_matches("pub(crate) ");
         let erstes_wort = |prefix: &str| trimmed.strip_prefix(prefix).map(|r| ident(r.trim_start_matches("mut ")));
         if let Some(n) = erstes_wort("fn ").or_else(|| erstes_wort("async fn ")) {
-            add(format!("fn {n}"), format!("definiert die Funktion `{n}`"), "sonstiges");
+            add(format!("fn {n}"), satz!(self, "definiert die Funktion `{}`", "defines the function `{}`", n), "sonstiges");
         } else if let Some(n) = erstes_wort("let ").filter(|n| n.starts_with(char::is_uppercase)) {
             // let Some(x) = … else { … }: Muster statt Variablenname
-            add("let".into(), format!("packt den Wert aus dem Muster `{n}(…)` aus"), "sonstiges");
+            add("let".into(), satz!(self, "packt den Wert aus dem Muster `{}(…)` aus", "unpacks the value from the pattern `{}(…)`", n), "sonstiges");
             if code.contains(" else ") || code.trim_end().ends_with(" else {") {
-                add("else".into(), "läuft, wenn das Muster nicht passt, und muss die Funktion oder Schleife verlassen".into(), "fehlerbehandlung");
+                add("else".into(), self.t("läuft, wenn das Muster nicht passt, und muss die Funktion oder Schleife verlassen").into(), "fehlerbehandlung");
             }
         } else if let Some(n) = erstes_wort("let ") {
-            let was = if trimmed.starts_with("let mut ") { "veränderbare Variable" } else { "Variable" };
-            add(format!("let {n}"), format!("legt die {was} `{n}` an"), "sonstiges");
+            let text = if trimmed.starts_with("let mut ") {
+                satz!(self, "legt die veränderbare Variable `{}` an", "creates the mutable variable `{}`", n)
+            } else {
+                satz!(self, "legt die Variable `{}` an", "creates the variable `{}`", n)
+            };
+            add(format!("let {n}"), text, "sonstiges");
         } else if let Some(rest) = trimmed.strip_prefix("use ") {
             let was = rest.trim_end_matches(';').trim();
-            add("use".into(), format!("holt `{was}` in diesen Bereich"), "sonstiges");
+            add("use".into(), satz!(self, "holt `{}` in diesen Bereich", "brings `{}` into this scope", was), "sonstiges");
         } else {
-            for (kw, was) in [("struct ", "Datentyp (struct)"), ("enum ", "Auswahl-Typ (enum)"), ("trait ", "Trait"), ("mod ", "Modul"), ("const ", "Konstante"), ("static ", "globale Variable"), ("type ", "Typ-Alias")] {
+            for (kw, was, en) in [
+                ("struct ", "den Datentyp (struct)", "data type (struct)"),
+                ("enum ", "den Auswahl-Typ (enum)", "choice type (enum)"),
+                ("trait ", "den Trait", "trait"),
+                ("mod ", "das Modul", "module"),
+                ("const ", "die Konstante", "constant"),
+                ("static ", "die globale Variable", "global variable"),
+                ("type ", "den Typ-Alias", "type alias"),
+            ] {
                 if let Some(n) = erstes_wort(kw) {
-                    add(format!("{}{n}", kw), format!("definiert den {was} `{n}`"), "sonstiges");
+                    add(format!("{}{n}", kw), if self.englisch { format!("defines the {en} `{n}`") } else { format!("definiert {was} `{n}`") }, "sonstiges");
                 }
             }
             if let Some(rest) = trimmed.strip_prefix("impl") {
                 let rest = rest.trim_start_matches(|c: char| c == '<' || c.is_whitespace());
                 let ziel = rest.split(" for ").last().map(ident).unwrap_or_default();
-                add("impl".into(), format!("baut Funktionen für `{ziel}`"), "sonstiges");
+                add("impl".into(), satz!(self, "baut Funktionen für `{}`", "adds functions to `{}`", ziel), "sonstiges");
             }
         }
         for c in MAKRO.captures_iter(&code) {
             if let Some((name, text, kat)) = MAKROS.iter().find(|m| m.0 == &c[1]) {
-                add(format!("{name}!"), (*text).into(), kat);
+                add(format!("{name}!"), self.t(text).into(), kat);
             }
         }
-        let krate = |k: &str| CRATES.iter().find(|c| c.0 == k);
+        let krate = |k: &str| CRATES.iter().find(|c| c.0 == k).map(|c| (c.0, self.t(c.1), c.2));
         for c in ATTRIBUT.captures_iter(line) {
             // #[derive(Debug, Serialize)] einzeln nachsehen, sonst das ganze Attribut
             let schluessel: Vec<String> = match c.get(2).filter(|_| &c[1] == "derive") {
@@ -406,40 +460,40 @@ impl Wissen {
             let schluessel = if schluessel.iter().any(|k| krate(k).is_some()) { schluessel } else { vec![format!("#[{}]", c[1].split("::").next().unwrap_or(""))] };
             for k in schluessel {
                 if let Some((k, text, kat)) = krate(&k) {
-                    add((*k).into(), (*text).into(), kat);
+                    add(k.into(), text.into(), kat);
                 }
             }
         }
         for c in MAKRO.captures_iter(&code) {
-            if let Some((k, text, kat)) = CRATES.iter().find(|m| m.0.rsplit("::").next() == Some(&c[1]) && m.0.contains("::")) {
-                add(format!("{k}!"), (*text).into(), kat);
+            if let Some((k, text, kat, _)) = CRATES.iter().find(|m| m.0.rsplit("::").next() == Some(&c[1]) && m.0.contains("::")) {
+                add(format!("{k}!"), self.t(text).into(), kat);
             }
         }
         for c in PFAD_AUFRUF.captures_iter(&code) {
             let teile: Vec<&str> = c[1].split("::").collect();
             let kurz = teile[teile.len() - 2..].join("::");
             if let Some(m) = self.nach_pfad.get(&kurz) {
-                add(kurz, m.wirkung.clone(), &m.kategorie);
+                add(kurz, self.wirkung(m).to_owned(), &m.kategorie);
             } else if let Some((k, text, kat)) = krate(&kurz) {
-                add((*k).into(), (*text).into(), kat);
+                add(k.into(), text.into(), kat);
             } else if !["std", "core", "alloc", "Self", "self"].contains(&teile[0]) {
                 // nicht in der Datenbank: eigener Code oder eine Crate, wenigstens sagen, was aufgerufen wird
                 let (von, f) = (teile[..teile.len() - 1].join("::"), teile[teile.len() - 1]);
-                let text = if f == "new" { format!("erstellt ein neues `{von}`") } else if f == "default" { format!("erstellt `{von}` mit Standardwerten") } else { format!("ruft `{f}` aus `{von}` auf") };
+                let text = if f == "new" { satz!(self, "erstellt ein neues `{}`", "creates a new `{}`", von) } else if f == "default" { satz!(self, "erstellt `{}` mit Standardwerten", "creates `{}` with default values", von) } else { satz!(self, "ruft `{}` aus `{}` auf", "calls `{}` from `{}`", f, von) };
                 add(kurz, text, "sonstiges");
             }
         }
         for t in TYPNAME.find_iter(&code) {
             if let Some((k, text, kat)) = krate(t.as_str()) {
-                add((*k).into(), (*text).into(), kat);
+                add(k.into(), text.into(), kat);
             }
         }
         for c in METHODE.captures_iter(&code) {
             let arg = &code[c.get(0).map_or(0, |m| m.end())..];
             if let Some(m) = self.methode_mit(&c[1], arg) {
-                add(format!(".{}()", &c[1]), m.wirkung.clone(), &m.kategorie);
+                add(format!(".{}()", &c[1]), self.wirkung(m).to_owned(), &m.kategorie);
             } else if let Some((k, text, kat)) = krate(&format!(".{}()", &c[1])) {
-                add((*k).into(), (*text).into(), kat);
+                add(k.into(), text.into(), kat);
             }
         }
         for w in WORT.find_iter(&code) {
@@ -449,57 +503,62 @@ impl Wissen {
                 continue;
             }
             if let Some(text) = self.syntax.get(kw) {
-                add(kw.into(), text.clone(), "sonstiges");
+                add(kw.into(), self.t(text).to_owned(), "sonstiges");
             }
         }
         // Struct-Feld (`pub name: Typ,`) oder Feld beim Anlegen (`name: wert,`)
         if let Some(c) = FELD.captures(&code).filter(|_| !trimmed.starts_with("let ") && !code.contains("=>") && !code.contains("::<")) {
             let wert = c[2].trim();
             if TYP_ANFANG.is_match(wert) && !wert.contains('(') || wert.starts_with('(') && !wert.contains("::") {
-                add(c[1].to_owned(), format!("Feld `{}` vom Typ `{wert}`", &c[1]), "sonstiges");
+                add(c[1].to_owned(), satz!(self, "Feld `{}` vom Typ `{}`", "field `{}` of type `{}`", &c[1], wert), "sonstiges");
             } else {
-                add(c[1].to_owned(), format!("setzt das Feld `{}`", &c[1]), "aendern");
+                add(c[1].to_owned(), satz!(self, "setzt das Feld `{}`", "sets the field `{}`", &c[1]), "aendern");
             }
         }
         if trimmed.starts_with("Self {") || trimmed.starts_with("Self{") {
-            add("Self {".into(), "baut einen neuen Wert vom eigenen Typ".into(), "erstellen");
+            add("Self {".into(), self.t("baut einen neuen Wert vom eigenen Typ").into(), "erstellen");
         }
         // Muster aus der Originalzeile: in `code` sind die Texte ausgeblendet
         if let Some((muster, _)) = line.trim().split_once("=>").filter(|(m, _)| !m.contains('(') && !m.contains("matches!") && trimmed.contains("=>")) {
-            add("=>".into(), format!("Fall `{}` im match", muster.trim()), "vergleichen");
+            add("=>".into(), satz!(self, "Fall `{}` im match", "case `{}` in the match", muster.trim()), "vergleichen");
         }
         if let Some((links, _)) = trimmed.strip_suffix(';').and_then(|t| t.split_once(" = ")).filter(|(l, _)| !l.starts_with("let ") && !l.starts_with("const ") && !l.starts_with("static ") && !l.starts_with("type ") && !l.contains(['<', '>', '!', '|', '+', '-', '*', '/'])) {
-            add("=".into(), format!("gibt `{}` einen neuen Wert", links.trim()), "aendern");
+            add("=".into(), satz!(self, "gibt `{}` einen neuen Wert", "gives `{}` a new value", links.trim()), "aendern");
         }
         for c in ZUWEISUNG.captures_iter(&code) {
-            let was = match &c[2] { "+" => "zählt etwas dazu", "-" => "zieht etwas ab", "*" => "multipliziert", _ => "teilt" };
-            add(format!("{}=", &c[2]), format!("`{}` {was}", &c[1]), "aendern");
+            let text = match &c[2] {
+                "+" => satz!(self, "`{}` zählt etwas dazu", "adds something to `{}`", &c[1]),
+                "-" => satz!(self, "`{}` zieht etwas ab", "subtracts something from `{}`", &c[1]),
+                "*" => satz!(self, "`{}` multipliziert", "multiplies `{}`", &c[1]),
+                _ => satz!(self, "`{}` teilt", "divides `{}`", &c[1]),
+            };
+            add(format!("{}=", &c[2]), text, "aendern");
         }
         for w in TYPNAME.find_iter(&code) {
             if let Some((v, text)) = VARIANTEN.iter().find(|v| v.0 == w.as_str()) {
-                add((*v).into(), (*text).into(), "sonstiges");
+                add((*v).into(), self.t(text).into(), "sonstiges");
             }
         }
         if code.contains('?') {
             if let Some(text) = self.syntax.get("?") {
-                add("?".into(), text.clone(), "fehlerbehandlung");
+                add("?".into(), self.t(text).to_owned(), "fehlerbehandlung");
             }
         }
         for t in texte.iter().filter(|t| sieht_aus_wie_pfad(t)) {
-            add(format!("\"{t}\""), format!("Pfad: {t}"), "pfadtext");
+            add(format!("\"{t}\""), satz!(self, "Pfad: {}", "Path: {}", t), "pfadtext");
         }
         // Eigene Funktionen und Methoden, die nirgends in der Datenbank stehen: wenigstens sagen, was aufgerufen wird
                 let mut neu = Vec::new();
         for c in AUFRUF.captures_iter(&code).filter(|_| !trimmed.starts_with('#')) {
             let n = &c[2];
             if !["if", "while", "match", "for", "return", "fn", "in", "as", "move", "loop"].contains(&n) && !out_hat(&out, n) && !trimmed.starts_with("fn ") && !trimmed.contains(&format!("fn {n}")) {
-                neu.push((n.to_owned(), format!("ruft die Funktion `{n}` auf")));
+                neu.push((n.to_owned(), satz!(self, "ruft die Funktion `{}` auf", "calls the function `{}`", n)));
             }
         }
         for c in METHODE.captures_iter(&code) {
             let n = &c[1];
             if !out_hat(&out, n) {
-                neu.push((format!(".{n}()"), format!("ruft die Methode `{n}` auf")));
+                neu.push((format!(".{n}()"), satz!(self, "ruft die Methode `{}` auf", "calls the method `{}`", n)));
             }
         }
         for (code, text) in neu {
@@ -511,23 +570,28 @@ impl Wissen {
     }
 
     /// Ein Satz für mehrere Zeilen: "Dieser Block schreibt Dateien und gibt etwas aus (Pfad: …)."
+    #[cfg(test)]
     pub fn block(&self, lines: &[&str]) -> Option<String> {
-        let hinweise: Vec<Hinweis> = lines.iter().flat_map(|l| self.zeile(l)).collect();
+        self.block_aus(&lines.iter().flat_map(|l| self.zeile(l)).collect::<Vec<_>>())
+    }
+
+    /// Wie `block`, aus schon bekannten Hinweisen (mit sicheren Typen aus `zeile_in`)
+    pub fn block_aus(&self, hinweise: &[Hinweis]) -> Option<String> {
         let verben: Vec<&str> =
-            VERBEN.iter().filter(|(k, _)| hinweise.iter().any(|h| h.kategorie == *k)).map(|(_, v)| *v).take(4).collect();
+            VERBEN.iter().filter(|(k, _)| hinweise.iter().any(|h| h.kategorie == *k)).map(|(_, v)| self.t(v)).take(4).collect();
         if verben.is_empty() {
             return None;
         }
-        let mut satz = String::from("Dieser Block ");
+        let mut satz = String::from(if self.englisch { "This block " } else { "Dieser Block " });
         for (i, v) in verben.iter().enumerate() {
             if i > 0 {
-                satz += if i == verben.len() - 1 { " und " } else { ", " };
+                satz += if i == verben.len() - 1 { if self.englisch { " and " } else { " und " } } else { ", " };
             }
             satz += v;
         }
         let pfade: Vec<&str> = hinweise.iter().filter(|h| h.kategorie == "pfadtext").map(|h| h.code.as_str()).collect();
         if !pfade.is_empty() {
-            satz += &format!(" (Pfad: {})", pfade.join(", "));
+            satz += &satz!(self, " (Pfad: {})", " (path: {})", pfade.join(", "));
         }
         Some(satz + ".")
     }
@@ -1330,6 +1394,11 @@ fn raw_string(b: &[u8], i: usize) -> Option<(usize, usize)> {
     Some((inhalt, b.len()))
 }
 
+/// Gegenstück zu `deutsch`: die eigenen deutschen Tipps auf Englisch
+pub fn englisch(text: &str) -> String {
+    englisch::tipp(text)
+}
+
 /// Häufige rustc-/clippy-Meldungen auf Deutsch. None = unbekannt, dann bleibt das Original.
 pub fn deutsch(msg: &str) -> Option<String> {
     static MUSTER: LazyLock<Vec<(Regex, &str)>> = LazyLock::new(|| {
@@ -1492,6 +1561,35 @@ pub(crate) mod tests {
         assert!(!text("v.push(1);").iter().any(|t| t.contains("ruft die Methode")));
         assert!(!text("#[derive(Debug)]").iter().any(|t| t.contains("ruft die Funktion")), "Attribute sind keine Aufrufe");
         assert!(!text("if (a) { b }").iter().any(|t| t.contains("`if`")));
+    }
+
+    #[test]
+    fn jeder_text_hat_englisch() {
+        let alle = CRATES.iter().map(|c| c.1).chain(MAKROS.iter().map(|m| m.1)).chain(VERBEN.iter().chain(SCHLUESSELWOERTER).chain(VARIANTEN).map(|v| v.1));
+        let fehlt: Vec<&str> = alle.filter(|t| englisch::en(t) == *t).collect();
+        assert!(fehlt.is_empty(), "{fehlt:?}");
+        // kein deutsches Wort in den englischen Erklärungen, auch nicht in den gebauten Sätzen
+        let w = Wissen { englisch: true, ..Wissen::laden(Path::new("gibt-es-nicht-xyz")).unwrap_or_else(|_| test_wissen()) };
+        let code = "use a::b;\npub fn f() {\nlet mut x = Vec::new();\nlet Some(y) = x else { return };\nx += 1; x -= 1; x *= 2; x /= 2;\nstruct S {\nn: u8,\nm: foo(),\nimpl S {\nx = 5;\n1 => 2,\nc::d(); C::new(); C::default(); e(); x.eigenes();\nfs::write(\"a.txt\", x)?;\nSelf { a }\nconst A: u8 = 1;\nmod m;";
+        let hs: Vec<Hinweis> = code.lines().flat_map(|l| w.zeile(l)).collect();
+        let text = hs.iter().map(|h| h.text.clone()).chain(w.block_aus(&hs)).collect::<Vec<_>>().join("\n");
+        for wort in ["ruft", "legt", "holt", "gibt", "definiert", "Feld", "baut", "setzt", "erstellt", "Fall", "Pfad", "und", "Dieser", "zählt", "teilt", "schreibt", "wenn", "der", "die", "das"] {
+            assert!(!Regex::new(&format!(r"\b{wort}\b")).unwrap().is_match(&text), "{wort}: {text}");
+        }
+        assert!(text.contains("creates the mutable variable `x`") && text.contains("This block "), "{text}");
+    }
+
+    #[test]
+    fn jeder_tipp_hat_englisch() {
+        let deutsch = Regex::new(r"[äöüÄÖÜß]|\b(statt|ist|sind|nehmen|besser|der|die|das|und|oder|mit|ohne|auf|gibt|wert|nicht|für|bei|einfach)\b").unwrap();
+        #[cfg_attr(not(neu), allow(unused_mut))]
+        let mut tipps: Vec<String> = REGELN_ROH.iter().map(|r| r.3.to_owned()).collect();
+        #[cfg(neu)]
+        tipps.extend(["push", "Push"].iter().flat_map(|n| crate::neu::hilfe(&format!("cannot find function `{n}` in this scope"))).chain(crate::neu::TYP_REGELN.iter().map(|r| r.4.to_owned())));
+        let offen: Vec<_> = tipps.iter().filter(|t| englisch(t) == **t || deutsch.is_match(&englisch(t))).collect();
+        assert!(offen.is_empty(), "{offen:#?}");
+        assert_eq!(englisch("Kürzer: `a..b` statt `a..=b - 1`"), "Shorter: `a..b` instead of `a..=b - 1`");
+        assert_eq!(englisch("mismatched types"), "mismatched types");
     }
 
     #[test]

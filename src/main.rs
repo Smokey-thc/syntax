@@ -40,6 +40,8 @@ fn main() -> eframe::Result {
             apply_fonts(&cc.egui_ctx, &app.code_font, &app.ui_font);
             let ctx = cc.egui_ctx.clone();
             app.wake = std::sync::Arc::new(move || ctx.request_repaint());
+            #[cfg(neu)]
+            let _ = neu::WECKER.set(app.wake.clone());
             if app.update_beim_start {
                 app.update.suchen(true, app.wake.clone());
             }
@@ -278,6 +280,9 @@ enum Action {
     Save,
     CloseTab,
     Run,
+    Test,
+    #[cfg(neu)]
+    RenameSymbol,
     ToggleSidebar,
     TogglePanel,
     ToggleMinimap,
@@ -302,6 +307,29 @@ enum Action {
     CheckUpdate,
     InstallUpdate,
     Quit,
+}
+
+/// Eingesetzte Änderungen, die zurückgenommen werden, wenn der nächste Check mehr Fehler findet
+struct Rueckweg {
+    /// (Datei, alter Text, neuer Text)
+    dateien: Vec<(String, String, String)>,
+    /// Fehler vorher: in der einen Datei, bei `ganz` im ganzen Projekt
+    vorher: usize,
+    ganz: bool,
+}
+
+/// Name, was er tut, ist es eine Methode (bekommt Klammern)
+type Vorschlag = (String, String, bool);
+
+/// Offener Dialog "Namen überall umbenennen"
+#[cfg(neu)]
+struct Umbenennen {
+    datei: String,
+    byte: usize,
+    alt: String,
+    neu: String,
+    fehler: Option<&'static str>,
+    frisch: bool,
 }
 
 /// Geplante Plugins (Symbol, Name, Beschreibung) – kommen später vom Server
@@ -368,13 +396,22 @@ fn tr(de: &str) -> &str {
     EN.iter().find(|(d, _)| *d == de).map_or(de, |(_, e)| *e)
 }
 
+/// Wie `tr` für zusammengesetzte Meldungen: "Löschen fehlgeschlagen: <Grund>"
+fn uebersetzt(msg: &str) -> String {
+    match msg.split_once(": ") {
+        Some((a, b)) if english() => format!("{}: {}", tr(a), tr(b)),
+        _ => tr(msg).to_owned(),
+    }
+}
+
 /// Rust-Meldung: auf Deutsch übersetzt, wenn bekannt und Deutsch eingestellt ist
 fn meldung(msg: &str) -> String {
-    if english() { msg.to_owned() } else { analyse::deutsch(msg).unwrap_or_else(|| msg.to_owned()) }
+    if english() { uebersetzt(&analyse::englisch(msg)) } else { analyse::deutsch(msg).unwrap_or_else(|| msg.to_owned()) }
 }
 
 /// Englische Oberfläche: (deutsch, englisch)
 const EN: &[(&str, &str)] = &[
+    ("Projekt wird geladen …", "Loading project …"),
     ("Typ", "Type"), ("Ohne & und &mut", "Without & and &mut"),
     ("Einstellungen", "Settings"), ("Zurück (Esc)", "Back (Esc)"), ("Oberfläche", "Appearance"), ("Analyse", "Analysis"),
     ("Tastenkürzel", "Shortcuts"), ("Sprache", "Language"), ("Farbschema", "Color theme"), ("Schrift", "Font"),
@@ -426,8 +463,66 @@ const EN: &[(&str, &str)] = &[
     ("prüft …", "checking …"), ("Alle beheben", "Fix all"),
     ("Setzt alle Korrekturen ein. Was danach nicht mehr kompiliert, nimmt Syntax zurück.", "Applies all fixes. Anything that breaks the build is undone."),
     ("wird gerade neu geprüft, gleich nochmal versuchen", "is being rechecked, try again in a moment"),
-    ("Korrektur zurückgenommen: sie hätte neue Fehler gemacht", "Fix undone: it would have caused new errors"),
+    ("Zurückgenommen: es hätte neue Fehler gemacht", "Undone: it would have caused new errors"),
     ("Nichts, was Syntax selbst beheben kann", "Nothing Syntax can fix by itself"), ("kein Cargo-Projekt", "no Cargo project"),
+    ("Beim Speichern formatieren", "Format on save"), ("Wie cargo fmt, mit den Regeln aus deiner rustfmt.toml", "Like cargo fmt, using the rules in your rustfmt.toml"),
+    ("rustfmt konnte nicht gestartet werden", "rustfmt could not be started"), ("Tests starten", "Run tests"), ("Starten", "Run"),
+    ("Überall umbenennen", "Rename everywhere"), ("Neuer Name", "New name"), ("Umbenennen", "Rename"), ("Abbrechen", "Cancel"),
+    ("Setz den Cursor auf einen Namen", "Put the cursor on a name"), ("Diese Datei gehört nicht zum Projekt", "This file is not part of the project"),
+    ("Dieser Name lässt sich nicht umbenennen", "This name cannot be renamed"), ("Das ist kein gültiger Name in Rust", "That is not a valid name in Rust"),
+    ("Den neuen Namen gibt es hier schon", "The new name is already in use here"), ("Dieser Name kommt nicht aus deinem Projekt", "This name does not come from your project"),
+    ("Diese Variable kommt aus einem Makro", "This variable comes from a macro"),
+    ("Den Namen gibt es mehrmals im Projekt, welcher gemeint ist, steht nicht sicher fest", "This name exists more than once in the project, which one is meant is not certain"),
+    ("Zu welchem Typ der Name hier gehört, steht nicht sicher fest", "It is not certain which type this name belongs to"),
+    ("Die Methode gehört zu einem Trait, der nicht aus deinem Projekt kommt", "This method belongs to a trait from outside your project"),
+    ("An einer anderen Stelle steht nicht sicher fest, ob derselbe Name gemeint ist", "In another place it is not certain whether the same name is meant"),
+    ("Ein Attribut an der Funktion benutzt ihren Namen, Umbenennen könnte das Verhalten ändern", "An attribute on the function uses its name, renaming could change behavior"),
+    ("Der Typ hat ein derive (z. B. serde), das den Namen nach außen benutzt, Umbenennen könnte das Verhalten ändern", "The type has a derive (e.g. serde) that exposes this name, renaming could change behavior"),
+    ("Ohne Cargo-Projekt kann Syntax nicht prüfen, ob das Umbenennen stimmt", "Without a Cargo project, Syntax cannot check that the rename is right"),
+    ("Der Name steht auch in anderen Paketen dieses Workspace", "The name is also used in other packages of this workspace"),
+    ("Erst die Fehler im Projekt beheben, sonst kann Syntax nicht prüfen, ob das Umbenennen stimmt", "Fix the errors in the project first, otherwise Syntax cannot check that the rename is right"),
+    ("Speichern ging nicht, es bleibt beim alten Namen", "Saving failed, the old name stays"),
+    ("Kein Cargo-Projekt", "No Cargo project"), ("Im geöffneten Ordner ist kein Cargo-Projekt", "The open folder has no Cargo project"),
+    ("Ordner nicht gefunden", "Folder not found"), ("Konnte nicht starten", "Could not start"),
+    ("Es läuft noch ein Befehl. Erst oben rechts abbrechen.", "A command is still running. Stop it at the top right first."),
+    ("Fertig", "Done"), ("Beendet mit Code", "Exited with code"), ("Abgebrochen", "Canceled"), ("Dateien geladen", "files loaded"),
+    ("Ordner zum Speichern wählen", "Choose a folder to save in"), ("konnte nicht gespeichert werden", "could not be saved"), ("schreibgeschützt", "read-only"),
+    ("cargo check läuft …", "cargo check is running …"), ("cargo check ist fehlgeschlagen", "cargo check failed"),
+    ("cargo konnte nicht gestartet werden (ist Rust installiert?)", "cargo could not be started (is Rust installed?)"), ("git ist fehlgeschlagen", "git failed"),
+    ("version.json ist unvollständig", "version.json is incomplete"), ("die Prüfsumme passt nicht, das Update wurde nicht installiert", "the checksum does not match, the update was not installed"),
+    ("die Prüfsumme ließ sich nicht berechnen", "the checksum could not be calculated"),
+    ("1 Datei ist nicht gespeichert", "1 file is not saved"), ("Dateien sind nicht gespeichert", "files are not saved"),
+    ("Vor dem Beenden speichern?", "Save before quitting?"), ("Vorher speichern?", "Save first?"), ("Nicht speichern", "Don't save"),
+    ("Umbenennen fehlgeschlagen", "Renaming failed"), ("Löschen fehlgeschlagen", "Deleting failed"), ("Löschen", "Delete"),
+    ("Das kannst du nicht rückgängig machen.", "You cannot undo this."),
+    ("Schließen", "Close"), ("Maximieren", "Maximize"), ("Minimieren", "Minimize"), ("Panel (Strg+J)", "Panel (Ctrl+J)"), ("Seitenleiste (Strg+B)", "Sidebar (Ctrl+B)"),
+    ("Strg+P  ·  Befehle: Strg+Umschalt+P", "Ctrl+P  ·  Commands: Ctrl+Shift+P"), ("Datei oder Befehl suchen", "Search files or commands"),
+    ("Einstellungen (Strg+,)", "Settings (Ctrl+,)"), ("Spalte", "Column"), ("Nur Text", "Plain text"), ("Strg+", "Ctrl+"), ("Umschalt+", "Shift+"),
+    ("Ordner einklappen", "Collapse folders"), ("Neue Rust-Datei", "New Rust file"), ("Duplizieren", "Duplicate"), ("Pfad kopieren", "Copy path"),
+    ("Suchen", "Search"), ("Groß-/Kleinschreibung", "Match case"), ("Keine Ergebnisse", "No results"), ("1 Zeile gefunden", "1 line found"), ("Zeilen gefunden", "lines found"),
+    ("Erst einen Ordner öffnen", "Open a folder first"), ("Commit-Nachricht", "Commit message"), ("Erst Nachricht schreiben und was bereitstellen", "Write a message and stage something first"),
+    ("Commit erstellt", "Commit created"), ("Bereitgestellt", "Staged"), ("Änderungen", "Changes"), ("Zurücknehmen", "Unstage"), ("Bereitstellen", "Stage"), ("Keine Änderungen", "No changes"),
+    ("Panel schließen", "Close panel"), ("Befehl abbrechen", "Stop command"), ("Terminal leeren", "Clear terminal"),
+    ("Noch keine Ausgabe", "No output yet"), ("Keine Probleme gefunden", "No problems found"),
+    ("Ungültig", "Invalid"), ("von", "of"), ("Ersetzen umschalten", "Toggle replace"), ("Suchen (⇅ für Verlauf)", "Find (⇅ for history)"),
+    ("Groß-/Kleinschreibung beachten (Alt+C)", "Match case (Alt+C)"), ("Nur ganzes Wort suchen (Alt+W)", "Match whole word (Alt+W)"), ("Regulären Ausdruck verwenden (Alt+R)", "Use regular expression (Alt+R)"),
+    ("Vorheriger Treffer (Umschalt+Enter)", "Previous match (Shift+Enter)"), ("Nächster Treffer (Enter)", "Next match (Enter)"), ("In Auswahl suchen (Alt+L)", "Find in selection (Alt+L)"), ("Schließen (Esc)", "Close (Esc)"),
+    ("Fehlermeldungen werden ins Deutsche übersetzt", "Error messages are translated into German"),
+    ("Alle Befehle anzeigen", "Show all commands"), ("Zu Datei wechseln", "Go to file"), ("Datei suchen, > für Befehle", "Search files, > for commands"), ("Keine Treffer", "No matches"), ("Farbschemas", "Color themes"),
+    // Befehle
+    ("Datei: Neue Datei", "File: New file"), ("Datei: Ordner öffnen …", "File: Open folder …"), ("Datei: Projekt schließen", "File: Close project"), ("Datei: Speichern", "File: Save"),
+    ("Datei: Editor schließen", "File: Close editor"), ("Gehe zu: Datei …", "Go to: File …"), ("Gehe zu: Alle Befehle", "Go to: All commands"), ("Editor: Suchen", "Editor: Find"),
+    ("Ausführen: Starten", "Run: Start"), ("Ausführen: Tests", "Run: Tests"), ("Editor: Namen überall umbenennen", "Editor: Rename everywhere"),
+    ("Anzeigen: Dateien", "Show: Files"), ("Anzeigen: Suche", "Show: Search"), ("Anzeigen: Git", "Show: Git"), ("Anzeigen: Analyse", "Show: Analysis"), ("Anzeigen: Plugins", "Show: Plugins"), ("Anzeigen: Terminal", "Show: Terminal"),
+    ("Anzeigen: Seitenleiste umschalten", "Show: Toggle sidebar"), ("Anzeigen: Panel umschalten", "Show: Toggle panel"), ("Anzeigen: Minimap umschalten", "Show: Toggle minimap"),
+    ("Einstellungen: Öffnen", "Settings: Open"), ("Analyse: Hinweise im Code an/aus", "Analysis: Toggle hints in code"), ("Probleme: Alle beheben", "Problems: Fix all"),
+    ("Git: Push (hochladen)", "Git: Push (upload)"), ("Git: Pull (holen)", "Git: Pull (fetch)"), ("Einstellungen: Hell/Dunkel wechseln", "Settings: Toggle light/dark"),
+    ("Editor: Schrift vergrößern", "Editor: Increase font size"), ("Editor: Schrift verkleinern", "Editor: Decrease font size"),
+    ("Anwendung: Nach Updates suchen", "Application: Check for updates"), ("Anwendung: Beenden", "Application: Quit"),
+    // Farbschemas
+    ("Syntax Dunkel", "Syntax Dark"), ("Syntax Hell", "Syntax Light"), ("Glut", "Ember"), ("Nachtlila", "Night Purple"), ("Amethyst Grau", "Amethyst Grey"), ("Lavendel Hell", "Lavender Light"),
+    ("Mitternacht", "Midnight"), ("Ozean", "Ocean"), ("Wald", "Forest"), ("Graphit", "Graphite"), ("OLED Schwarz", "OLED Black"), ("Kirschblüte", "Cherry Blossom"),
+    ("Kaffee", "Coffee"), ("Sonnenuntergang", "Sunset"), ("Papier", "Paper"),
     ("Dateien", "Files"), ("Suche", "Search"), ("Probleme", "Problems"), ("Ausgabe", "Output"),
 ];
 
@@ -442,6 +537,9 @@ const COMMANDS: &[(&str, Action)] = &[
     ("Gehe zu: Alle Befehle", Action::Commands),
     ("Editor: Suchen", Action::Find),
     ("Ausführen: Starten", Action::Run),
+    ("Ausführen: Tests", Action::Test),
+    #[cfg(neu)]
+    ("Editor: Namen überall umbenennen", Action::RenameSymbol),
     ("Anzeigen: Dateien", Action::ShowView(View::Explorer)),
     ("Anzeigen: Suche", Action::ShowView(View::Search)),
     ("Anzeigen: Git", Action::ShowView(View::Git)),
@@ -483,6 +581,9 @@ fn default_keys() -> Vec<(Action, KeyboardShortcut)> {
         (C, Key::Comma, Action::OpenSettings),
         (C, Key::E, Action::ToggleExplain),
         (Modifiers::NONE, Key::F5, Action::Run),
+        (Modifiers::NONE, Key::F6, Action::Test),
+        #[cfg(neu)]
+        (Modifiers::NONE, Key::F2, Action::RenameSymbol),
     ]
     .into_iter()
     .map(|(m, k, a)| (a, KeyboardShortcut::new(m, k)))
@@ -495,7 +596,7 @@ fn key_text(s: &KeyboardShortcut) -> String {
     let mut out = String::new();
     for (on, name) in [(m.command || m.ctrl, "Strg+"), (m.alt, "Alt+"), (m.shift, "Umschalt+")] {
         if on {
-            out += name;
+            out += tr(name);
         }
     }
     out + s.logical_key.symbol_or_name()
@@ -557,7 +658,7 @@ struct App {
     complete_sel: usize,                                                // Autovervollständigung: gewählte Zeile
     complete_open: bool,                                                // Liste war im letzten Bild offen
     complete_skip: Option<usize>,                                       // mit Esc zugemacht an dieser Stelle
-    complete_rows: Vec<(Rect, String)>,                                 // Vorschläge im letzten Bild: wo, welcher Name
+    complete_rows: Vec<(Rect, (String, bool))>,                               // Vorschläge im letzten Bild: wo, welcher Name
     create_focus: bool,
     files: Vec<File>,
     open_dirs: HashSet<String>,
@@ -594,6 +695,9 @@ struct App {
     find_opts: [bool; 3],
     root: Option<PathBuf>, // geöffneter Ordner
     git_ok: bool,          // root liegt in einem Git-Repo
+    laedt: bool,           // der Ordner wird noch gelesen
+    git_laeuft: bool,
+    git_nochmal: bool, // während `git status` lief, hat sich wieder was geändert
     tx: Sender<Msg>,
     rx: Receiver<Msg>,
     wake: backend::Wake,
@@ -603,7 +707,10 @@ struct App {
     check_dir: PathBuf, // Ordner mit der Cargo.toml, in dem der laufende Check läuft
     check_texte: HashMap<String, String>, // Dateien, wie der laufende Check sie sieht
     geprueft: HashMap<String, String>,    // Dateien, zu denen die angezeigten Probleme gehören: nur darauf passen ihre Spalten
-    rueckweg: Vec<(String, String, String, usize)>, // eingesetzte Korrekturen: (Datei, alter Text, neuer Text, Fehler vorher)
+    rueckweg: Vec<Rueckweg>,
+    format_beim_speichern: bool,
+    #[cfg(neu)]
+    umbenennen: Option<Umbenennen>,
     check_again: bool,
     find_hits: Vec<Range<usize>>, // Byte-Bereiche in der aktiven Datei
     find_cur: usize,
@@ -681,6 +788,9 @@ impl Default for App {
             find_opts: [false; 3],
             root: None,
             git_ok: false,
+            laedt: false,
+            git_laeuft: false,
+            git_nochmal: false,
             tx,
             rx,
             wake: std::sync::Arc::new(|| {}),
@@ -691,6 +801,9 @@ impl Default for App {
             check_texte: HashMap::new(),
             geprueft: HashMap::new(),
             rueckweg: Vec::new(),
+            format_beim_speichern: false,
+            #[cfg(neu)]
+            umbenennen: None,
             check_again: false,
             find_hits: Vec::new(),
             find_cur: 0,
@@ -735,6 +848,8 @@ impl eframe::App for App {
         }
         self.delete_dialog(ctx);
         self.quit_dialog_ui(ctx);
+        #[cfg(neu)]
+        self.umbenennen_dialog(ctx);
         self.show_toast(ctx);
     }
 }
@@ -760,6 +875,7 @@ impl App {
             Action::CloseFolder => self.close_folder(ctx),
             Action::Save => {
                 if let Some(i) = self.active {
+                    self.formatieren(ctx, i);
                     if self.save_file(ctx, i) {
                         self.after_save();
                     }
@@ -770,13 +886,16 @@ impl App {
                     self.close(i);
                 }
             }
-            Action::Run => match self.cargo_dir() {
+            #[cfg(neu)]
+            Action::RenameSymbol => self.namen_umbenennen(ctx),
+            Action::Run | Action::Test => match self.cargo_dir() {
                 None => self.notify(ctx, "Im geöffneten Ordner ist kein Cargo-Projekt"),
                 Some(dir) if self.save_all(ctx) => {
                     self.panel = true;
                     self.panel_tab = PanelTab::Terminal;
                     // --manifest-path: läuft auch, wenn der Desktop statt des Projektordners offen ist
-                    self.run_terminal(&format!("cargo run --manifest-path \"{}\"", dir.join("Cargo.toml").display()));
+                    let was = if a == Action::Test { "test" } else { "run" };
+                    self.run_terminal(&format!("cargo {was} --manifest-path \"{}\"", dir.join("Cargo.toml").display()));
                 }
                 Some(_) => {}
             },
@@ -874,18 +993,18 @@ impl App {
                 // absolute() statt canonicalize(): cmd.exe mag keine \\?\-Pfade
                 match std::path::absolute(cwd.join(dir)) {
                     Ok(p) if p.is_dir() => self.term_cwd = Some(p),
-                    _ => self.term_lines.push(format!("Ordner nicht gefunden: {dir}")),
+                    _ => self.term_lines.push(uebersetzt(&format!("Ordner nicht gefunden: {dir}"))),
                 }
             }
             return;
         }
         if self.term_pid.is_some() {
-            self.term_lines.push("Es läuft noch ein Befehl. Erst oben rechts abbrechen.".into());
+            self.term_lines.push(tr("Es läuft noch ein Befehl. Erst oben rechts abbrechen.").into());
             return;
         }
         match backend::spawn_shell(cmd, &cwd, self.tx.clone(), self.wake.clone()) {
             Ok(pid) => self.term_pid = Some(pid),
-            Err(e) => self.term_lines.push(format!("Konnte nicht starten: {e}")),
+            Err(e) => self.term_lines.push(uebersetzt(&format!("Konnte nicht starten: {e}"))),
         }
     }
 
@@ -898,9 +1017,9 @@ impl App {
                     self.term_pid = None;
                     self.refresh_git(); // nach push/pull/commit im Terminal
                     self.term_lines.push(match code {
-                        Some(0) => "Fertig".into(),
-                        Some(c) => format!("Beendet mit Code {c}"),
-                        None => "Abgebrochen".into(),
+                        Some(0) => tr("Fertig").into(),
+                        Some(c) => format!("{} {c}", tr("Beendet mit Code")),
+                        None => tr("Abgebrochen").into(),
                     });
                 }
                 Msg::Changed(list) => {
@@ -948,6 +1067,16 @@ impl App {
                     self.refresh_git();
                     self.start_check();
                 }
+                Msg::Loaded(liste) => self.geladen(ctx, liste),
+                Msg::Git(status) => {
+                    self.git_laeuft = false;
+                    self.git_ok = status.is_some();
+                    self.changes = status.unwrap_or_default().into_iter().map(|(path, kind, staged)| Change { path, kind, staged }).collect();
+                    self.changes.sort_by(|a, b| a.path.cmp(&b.path)); // der Dateibaum sucht darin
+                    if std::mem::take(&mut self.git_nochmal) {
+                        self.refresh_git();
+                    }
+                }
                 Msg::Check(mut problems, out) => {
                     // Pfade kommen relativ zur Cargo.toml, die Dateien hier relativ zum geöffneten Ordner
                     let root = self.root.clone().unwrap_or_default();
@@ -985,7 +1114,7 @@ impl App {
     }
 
     fn pick_folder(&mut self, ctx: &egui::Context) {
-        if let Some(dir) = rfd::FileDialog::new().set_title("Ordner öffnen").pick_folder() {
+        if let Some(dir) = rfd::FileDialog::new().set_title(tr("Ordner öffnen")).pick_folder() {
             self.open_folder(ctx, dir);
         }
     }
@@ -996,18 +1125,24 @@ impl App {
             return;
         }
         self.projekt_leeren();
-        self.files = backend::load_folder(&dir)
-            .into_iter()
-            .map(|(path, text, crlf)| File { saved: text.clone(), path, text, crlf, on_disk: true })
-            .collect();
         let name = dir.file_name().map_or_else(|| dir.display().to_string(), |n| n.to_string_lossy().into_owned());
         ctx.send_viewport_cmd(ViewportCommand::Title(format!("{name} – {APP_NAME}")));
         self.term_cwd = Some(dir.clone());
-        self.root = Some(dir);
-        self.start_watch();
+        self.root = Some(dir.clone());
+        self.laedt = true;
+        backend::laden_starten(dir, self.tx.clone(), self.wake.clone());
         self.refresh_git();
+    }
+
+    /// Der Ordner ist gelesen. Was inzwischen hier angelegt wurde, bleibt.
+    fn geladen(&mut self, ctx: &egui::Context, liste: Vec<(String, String, bool)>) {
+        self.laedt = false;
+        let da: HashSet<String> = self.files.iter().map(|f| f.path.clone()).collect();
+        self.files.extend(liste.into_iter().filter(|(p, _, _)| !da.contains(p)).map(|(path, text, crlf)| File { saved: text.clone(), path, text, crlf, on_disk: true }));
+        self.start_watch();
         self.start_check();
-        self.notify(ctx, &format!("{name}: {} Dateien geladen", self.files.len()));
+        let name = self.root.as_deref().and_then(Path::file_name).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        self.notify(ctx, &format!("{name}: {} {}", self.files.len(), tr("Dateien geladen")));
     }
 
     /// Schließt das Projekt; Syntax bleibt offen und ist wieder leer.
@@ -1031,9 +1166,16 @@ impl App {
         self.check_texte.clear();
         self.geprueft.clear();
         self.rueckweg.clear();
+        #[cfg(neu)]
+        {
+            self.umbenennen = None;
+        }
         self.root = None;
         self.term_cwd = None;
         self.git_ok = false;
+        self.laedt = false;
+        self.git_laeuft = false;
+        self.git_nochmal = false;
         self.files.clear();
         self.tabs.clear();
         self.active = None;
@@ -1056,7 +1198,7 @@ impl App {
     /// Schreibt eine Datei auf die Platte. Ohne geöffneten Ordner wird erst einer gewählt.
     fn save_file(&mut self, ctx: &egui::Context, i: usize) -> bool {
         if self.root.is_none() {
-            let Some(dir) = rfd::FileDialog::new().set_title("Ordner zum Speichern wählen").pick_folder() else {
+            let Some(dir) = rfd::FileDialog::new().set_title(tr("Ordner zum Speichern wählen")).pick_folder() else {
                 return false;
             };
             self.term_cwd.get_or_insert(dir.clone());
@@ -1071,7 +1213,7 @@ impl App {
                 let msg = if e.kind() == std::io::ErrorKind::AlreadyExists {
                     format!("{}: {}", f.path, tr("gibt es im Ordner schon, erst umbenennen"))
                 } else {
-                    format!("{} konnte nicht gespeichert werden: {e}", f.name())
+                    format!("{} {}: {}", f.name(), tr("konnte nicht gespeichert werden"), tr(&e.to_string()))
                 };
                 self.notify(ctx, &msg);
                 return false;
@@ -1085,10 +1227,31 @@ impl App {
                 true
             }
             Err(e) => {
-                let msg = format!("{} konnte nicht gespeichert werden: {e}", self.files[i].name());
+                let msg = format!("{} {}: {}", self.files[i].name(), tr("konnte nicht gespeichert werden"), tr(&e.to_string()));
                 self.notify(ctx, &msg);
                 false
             }
+        }
+    }
+
+    /// Formatiert eine Rust-Datei wie `cargo fmt`, wenn das eingeschaltet ist. Mit Syntaxfehlern bleibt sie, wie sie ist.
+    fn formatieren(&mut self, ctx: &egui::Context, i: usize) {
+        let f = &self.files[i];
+        if !self.format_beim_speichern || !f.path.ends_with(".rs") {
+            return;
+        }
+        let pfad = self.root.clone().unwrap_or_default().join(&f.path);
+        match backend::formatieren(&pfad, &f.text) {
+            Ok(Some(neu)) if neu != f.text => {
+                // Cursor bleibt beim selben Zeichen, auch wenn sich Leerzeichen und Umbrüche ändern
+                let id = Id::unique(("code", &f.path));
+                if let Some(c) = egui::text_edit::TextEditState::load(ctx, id).and_then(|st| st.cursor.char_range()) {
+                    set_cursor(ctx, id, gleiche_stelle(&f.text, &neu, c.primary.index.0));
+                }
+                self.files[i].text = neu;
+            }
+            Ok(_) => {}
+            Err(e) => self.notify(ctx, &format!("{}: {e}", tr("rustfmt konnte nicht gestartet werden"))),
         }
     }
 
@@ -1097,6 +1260,7 @@ impl App {
         let dirty: Vec<usize> = (0..self.files.len()).filter(|&i| self.files[i].dirty()).collect();
         let mut ok = true;
         for i in dirty {
+            self.formatieren(ctx, i);
             ok &= self.save_file(ctx, i);
             if self.root.is_none() {
                 return false; // Ordnerwahl abgebrochen
@@ -1122,7 +1286,33 @@ impl App {
         // "convert the identifier to snake case" usw.: eine Stelle, ein Name
         let is_rename = |f: &backend::Fix| f.label.starts_with("convert the identifier to") && f.edits.len() == 1 && f.edits[0].line == f.edits[0].end_line;
         let renames: Vec<backend::Edit> = fixes.iter().filter(|f| is_rename(f)).flat_map(|f| f.edits.clone()).collect();
-        let edits: Vec<backend::Edit> = fixes.into_iter().flat_map(|f| f.edits).collect();
+        // rustc schlägt nur die Definition vor: der Name muss überall mit, auch in anderen Dateien
+        #[cfg(neu)]
+        let (edits, verbunden) = {
+            let mut edits: Vec<backend::Edit> = fixes.into_iter().filter(|f| !is_rename(f)).flat_map(|f| f.edits).collect();
+            let mut verbunden: HashSet<String> = HashSet::new();
+            for e in &renames {
+                let Some(f) = self.files.iter().find(|f| f.path == e.path) else { continue };
+                let byte = f.text.split_inclusive('\n').take(e.line).map(str::len).sum::<usize>() + f.text.lines().nth(e.line).map_or(0, |l| l.chars().take(e.col).map(char::len_utf8).sum());
+                match self.umbenennen_plan(&e.path, byte, &e.text) {
+                    Ok(plan) => {
+                        verbunden.extend(plan.edits.iter().map(|e| e.path.clone()));
+                        edits.extend(plan.edits);
+                    }
+                    Err(grund) => self.notify(ctx, tr(grund)),
+                }
+            }
+            // eine der Dateien ist nicht bereit: dann keine, sonst wäre der Name nur halb geändert
+            let bereit = |p: &String| self.files.iter().any(|f| f.path == *p && !f.dirty() && self.geprueft.get(p) == Some(&f.text));
+            if !verbunden.iter().all(bereit) {
+                self.notify(ctx, tr("wird gerade neu geprüft, gleich nochmal versuchen"));
+                return;
+            }
+            (edits, verbunden)
+        };
+        #[cfg(not(neu))]
+        let (edits, verbunden) = (fixes.into_iter().flat_map(|f| f.edits).collect::<Vec<backend::Edit>>(), HashSet::<String>::new());
+        let mut gruppe = Vec::new();
         let mut paths: Vec<&str> = edits.iter().map(|e| e.path.as_str()).collect();
         paths.sort_unstable();
         paths.dedup();
@@ -1141,9 +1331,11 @@ impl App {
                 self.notify(ctx, &msg);
                 continue;
             }
-            let mine: Vec<&backend::Edit> = edits.iter().filter(|e| e.path == path && !renames.contains(e)).collect();
+            let mine: Vec<&backend::Edit> = edits.iter().filter(|e| e.path == path && (cfg!(neu) || !renames.contains(e))).collect();
+            #[allow(unused_mut)]
             let mut new = backend::apply_edits(&self.files[i].text, &mine);
             // Umbenennen: rustc schlägt nur die Definition vor, wir ändern den Namen überall in der Datei
+            #[cfg(not(neu))]
             for e in renames.iter().filter(|e| e.path == path) {
                 let old = self.files[i].text.lines().nth(e.line).map(|l| l.chars().skip(e.col).take(e.end_col - e.col).collect::<String>());
                 if let Some(old) = old.filter(|o| !o.is_empty()) {
@@ -1154,8 +1346,12 @@ impl App {
                 let alt = std::mem::replace(&mut self.files[i].text, new.clone());
                 if self.save_file(ctx, i) {
                     done += 1;
-                    let fehler = self.problems.iter().filter(|p| p.is_error && p.path == path).count();
-                    self.rueckweg.push((path.to_owned(), alt, new, fehler));
+                    if verbunden.contains(path) {
+                        gruppe.push((path.to_owned(), alt, new));
+                    } else {
+                        let vorher = self.problems.iter().filter(|p| p.is_error && p.path == path).count();
+                        self.rueckweg.push(Rueckweg { dateien: vec![(path.to_owned(), alt, new)], vorher, ganz: false });
+                    }
                     // alte Stellen gelten nicht mehr: Knöpfe weg, bis der neue Check da ist
                     self.geprueft.remove(path);
                     for p in self.problems.iter_mut().filter(|p| p.path == path) {
@@ -1163,6 +1359,9 @@ impl App {
                     }
                 }
             }
+        }
+        if !gruppe.is_empty() {
+            self.rueckweg.push(Rueckweg { dateien: gruppe, vorher: self.problems.iter().filter(|p| p.is_error).count(), ganz: true });
         }
         if done > 0 {
             self.after_save();
@@ -1173,14 +1372,22 @@ impl App {
     /// Nach einem Check: Korrekturen, die neue Fehler gemacht haben, wieder zurücknehmen.
     fn korrekturen_pruefen(&mut self, ctx: &egui::Context) {
         let mut zurueck = 0;
-        for (path, alt, neu, vorher) in std::mem::take(&mut self.rueckweg) {
-            if self.geprueft.get(&path) != Some(&neu) {
-                self.rueckweg.push((path, alt, neu, vorher)); // dieser Check lief noch auf dem alten Text
+        for r in std::mem::take(&mut self.rueckweg) {
+            if r.dateien.iter().any(|(path, _, neu)| self.geprueft.get(path) != Some(neu)) {
+                // dieser Check lief noch auf dem alten Text; ist die Datei inzwischen anders gespeichert, kommt keiner mehr
+                if r.dateien.iter().all(|(path, _, neu)| self.files.iter().any(|f| f.path == *path && f.saved == *neu)) {
+                    self.rueckweg.push(r);
+                }
                 continue;
             }
-            let jetzt = self.problems.iter().filter(|p| p.is_error && p.path == path).count();
-            let Some(i) = self.files.iter().position(|f| f.path == path) else { continue };
-            if zuruecknehmen(vorher, jetzt, &self.files[i].text, &neu) {
+            let jetzt = self.problems.iter().filter(|p| p.is_error && (r.ganz || p.path == r.dateien[0].0)).count();
+            let text = |p: &str| self.files.iter().find(|f| f.path == p).map_or("", |f| f.text.as_str());
+            // eine Gruppe ganz oder gar nicht: sonst hieße der Name in jeder Datei anders
+            if !r.dateien.iter().all(|(path, _, neu)| zuruecknehmen(r.vorher, jetzt, text(path), neu)) {
+                continue;
+            }
+            for (path, alt, _) in r.dateien {
+                let Some(i) = self.files.iter().position(|f| f.path == path) else { continue };
                 self.files[i].text = alt;
                 if self.save_file(ctx, i) {
                     zurueck += 1;
@@ -1188,9 +1395,130 @@ impl App {
             }
         }
         if zurueck > 0 {
-            self.notify(ctx, tr("Korrektur zurückgenommen: sie hätte neue Fehler gemacht"));
+            self.notify(ctx, tr("Zurückgenommen: es hätte neue Fehler gemacht"));
             self.after_save();
         }
+    }
+
+    /// Was sich ändert, wenn der Name bei `byte` überall `neu` heißt. Err: der Grund, warum es nicht sicher geht.
+    #[cfg(neu)]
+    fn umbenennen_plan(&self, pfad: &str, byte: usize, neu: &str) -> Result<neu::verstehen::Plan, &'static str> {
+        let root = self.root.clone().unwrap_or_default();
+        // nächste Cargo.toml über der Datei: nur dieses Paket prüft cargo danach
+        let paket = |p: &str| root.join(p).ancestors().skip(1).find(|d| d.join("Cargo.toml").is_file()).map(Path::to_path_buf);
+        let meins = paket(pfad);
+        let (texte, andere): (Vec<&File>, Vec<&File>) = self.files.iter().filter(|f| f.path.ends_with(".rs")).partition(|f| paket(&f.path) == meins);
+        let texte: Vec<(String, String)> = texte.into_iter().map(|f| (f.path.clone(), f.text.clone())).collect();
+        let wissen = self.wissen.as_ref().and_then(|w| w.as_ref().ok());
+        let plan = neu::umbenennen(wissen, &texte, pfad, byte, neu)?;
+        if plan.lokal {
+            return Ok(plan);
+        }
+        let Some(meins) = meins else { return Err("Ohne Cargo-Projekt kann Syntax nicht prüfen, ob das Umbenennen stimmt") };
+        // shortcut: über mehrere Pakete eines Workspace hinweg wird nicht umbenannt, cargo check läuft nur im eigenen
+        let workspace = meins.ancestors().any(|d| std::fs::read_to_string(d.join("Cargo.toml")).is_ok_and(|t| t.contains("[workspace")));
+        if workspace && andere.iter().any(|f| f.text.split(|z: char| !z.is_alphanumeric() && z != '_').any(|w| w == plan.alt)) {
+            return Err("Der Name steht auch in anderen Paketen dieses Workspace");
+        }
+        Ok(plan)
+    }
+
+    /// F2: Dialog für den Namen unter dem Cursor öffnen
+    #[cfg(neu)]
+    fn namen_umbenennen(&mut self, ctx: &egui::Context) {
+        let Some(f) = self.active.map(|i| &self.files[i]).filter(|f| f.path.ends_with(".rs")) else { return };
+        let c = egui::text_edit::TextEditState::load(ctx, Id::unique(("code", &f.path))).and_then(|st| st.cursor.char_range()).map(|r| r.primary.index.0);
+        match c.and_then(|c| neu::wort_bei(&f.text, c)) {
+            Some((byte, alt)) => self.umbenennen = Some(Umbenennen { datei: f.path.clone(), byte, neu: alt.clone(), alt, fehler: None, frisch: true }),
+            None => self.notify(ctx, tr("Setz den Cursor auf einen Namen")),
+        }
+    }
+
+    #[cfg(neu)]
+    fn umbenennen_dialog(&mut self, ctx: &egui::Context) {
+        let Some(mut u) = self.umbenennen.take() else { return };
+        let t = self.theme;
+        let (mut los, mut zu) = (false, false);
+        let modal = egui::Modal::new(Id::unique("umbenennen")).show(ctx, |ui| {
+            ui.set_width(360.0);
+            ui.label(RichText::new(format!("{}: {}", tr("Überall umbenennen"), u.alt)).size(17.0).color(t.strong));
+            ui.add_space(8.0);
+            let resp = input(ui, &mut u.neu, tr("Neuer Name"));
+            if std::mem::take(&mut u.frisch) {
+                resp.request_focus();
+                set_cursor(ctx, resp.id, u.neu.chars().count());
+            }
+            if resp.changed() {
+                u.fehler = None;
+            }
+            los |= resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+            if let Some(e) = u.fehler {
+                ui.add_space(6.0);
+                ui.add(egui::Label::new(RichText::new(tr(e)).color(t.red)).wrap());
+            }
+            ui.add_space(12.0);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                los |= ui.add(egui::Button::new(RichText::new(tr("Umbenennen")).color(t.on_accent)).fill(t.accent)).clicked();
+                zu |= ui.button(tr("Abbrechen")).clicked();
+            });
+        });
+        if los {
+            match self.umbenennen_jetzt(ctx, &u) {
+                Ok(()) => return,
+                Err(e) => {
+                    u.fehler = Some(e);
+                    u.frisch = true;
+                }
+            }
+        }
+        if !zu && !modal.should_close() {
+            self.umbenennen = Some(u);
+        }
+    }
+
+    /// Speichert alles, benennt um und merkt sich den alten Stand: macht es Fehler, nimmt der nächste Check es zurück.
+    #[cfg(neu)]
+    fn umbenennen_jetzt(&mut self, ctx: &egui::Context, u: &Umbenennen) -> Result<(), &'static str> {
+        self.ensure_wissen();
+        let plan = self.umbenennen_plan(&u.datei, u.byte, &u.neu)?;
+        let vorher = self.problems.iter().filter(|p| p.is_error).count();
+        if !plan.lokal && vorher > 0 {
+            return Err("Erst die Fehler im Projekt beheben, sonst kann Syntax nicht prüfen, ob das Umbenennen stimmt");
+        }
+        let mut dateien = Vec::new();
+        for f in &self.files {
+            let edits: Vec<&backend::Edit> = plan.edits.iter().filter(|e| e.path == f.path).collect();
+            if !edits.is_empty() {
+                dateien.push((f.path.clone(), f.text.clone(), backend::apply_edits(&f.text, &edits)));
+            }
+        }
+        for n in 0..dateien.len() {
+            let (path, _, neu) = &dateien[n];
+            let Some(i) = self.files.iter().position(|f| f.path == *path) else { continue };
+            self.files[i].text = neu.clone();
+            if !self.save_file(ctx, i) {
+                // Platte voll, Datei gesperrt …: die schon geschriebenen wieder zurück
+                for (path, alt, _) in &dateien[..=n] {
+                    if let Some(i) = self.files.iter().position(|f| f.path == *path) {
+                        self.files[i].text = alt.clone();
+                        if self.files[i].dirty() {
+                            self.save_file(ctx, i);
+                        }
+                    }
+                }
+                return Err("Speichern ging nicht, es bleibt beim alten Namen");
+            }
+        }
+        for p in &mut self.problems {
+            p.fixes.clear(); // die Stellen passen nicht mehr, bis der neue Check da ist
+        }
+        let n = dateien.len();
+        if n > 0 {
+            self.rueckweg.push(Rueckweg { dateien, vorher, ganz: true });
+            self.after_save();
+            self.notify(ctx, &format!("{} → {}: {n} {}", u.alt, u.neu, tr(if n == 1 { "Datei" } else { "Dateien" })));
+        }
+        Ok(())
     }
 
     fn after_save(&mut self) {
@@ -1217,21 +1545,22 @@ impl App {
             return;
         }
         self.checking = true;
-        self.output = vec!["cargo check läuft …".into()];
+        self.output = vec![tr("cargo check läuft …").into()];
         self.check_dir = dir.clone();
         self.check_texte = self.files.iter().filter(|f| f.on_disk).map(|f| (f.path.clone(), f.saved.clone())).collect();
         let clippy = self.clippy && *self.has_clippy.get_or_insert_with(backend::has_clippy);
         backend::cargo_check(dir, clippy, self.tx.clone(), self.wake.clone());
     }
 
+    /// `git status` im Hintergrund, das Ergebnis kommt als `Msg::Git`
     fn refresh_git(&mut self) {
-        let status = self.root.as_deref().and_then(backend::git_status);
-        self.git_ok = status.is_some();
-        self.changes = status
-            .unwrap_or_default()
-            .into_iter()
-            .map(|(path, kind, staged)| Change { path, kind, staged })
-            .collect();
+        let Some(root) = self.root.clone() else { return };
+        if self.git_laeuft {
+            self.git_nochmal = true;
+            return;
+        }
+        self.git_laeuft = true;
+        backend::git_starten(root, self.tx.clone(), self.wake.clone());
     }
 
     /// Fenster schließen: bei ungespeicherten Dateien erst nachfragen.
@@ -1286,23 +1615,23 @@ impl App {
         let mut quit = false;
         let modal = egui::Modal::new(Id::unique("quit_dialog")).show(ctx, |ui| {
             ui.set_width(360.0);
-            let title = if n == 1 { "1 Datei ist nicht gespeichert".to_owned() } else { format!("{n} Dateien sind nicht gespeichert") };
+            let title = if n == 1 { tr("1 Datei ist nicht gespeichert").to_owned() } else { format!("{n} {}", tr("Dateien sind nicht gespeichert")) };
             ui.label(RichText::new(title).size(17.0).color(t.strong));
             ui.add_space(4.0);
-            ui.label(if danach == Action::Quit { "Vor dem Beenden speichern?" } else { "Vorher speichern?" });
+            ui.label(tr(if danach == Action::Quit { "Vor dem Beenden speichern?" } else { "Vorher speichern?" }));
             ui.add_space(12.0);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let save = egui::Button::new(RichText::new("Speichern").color(t.on_accent)).fill(t.accent);
+                let save = egui::Button::new(RichText::new(tr("Speichern")).color(t.on_accent)).fill(t.accent);
                 if ui.add(save).clicked() {
                     quit = self.save_all(ctx);
                     if !quit {
                         self.quit_dialog = None;
                     }
                 }
-                if ui.button("Nicht speichern").clicked() {
+                if ui.button(tr("Nicht speichern")).clicked() {
                     quit = true;
                 }
-                if ui.button("Abbrechen").clicked() {
+                if ui.button(tr("Abbrechen")).clicked() {
                     self.quit_dialog = None;
                 }
             });
@@ -1452,17 +1781,17 @@ impl App {
         let t = self.theme;
         let modal = egui::Modal::new(Id::unique("delete_dialog")).show(ctx, |ui| {
             ui.set_width(320.0);
-            ui.label(RichText::new(format!("{} löschen?", self.files[i].name())).size(17.0).color(t.strong));
+            ui.label(RichText::new(format!("{}: {}?", tr("Löschen"), self.files[i].name())).size(17.0).color(t.strong));
             ui.add_space(4.0);
-            ui.label("Das kannst du nicht rückgängig machen.");
+            ui.label(tr("Das kannst du nicht rückgängig machen."));
             ui.add_space(12.0);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let red = egui::Button::new(RichText::new("Löschen").color(Color32::WHITE)).fill(hex(0xc42b1c));
+                let red = egui::Button::new(RichText::new(tr("Löschen")).color(Color32::WHITE)).fill(hex(0xc42b1c));
                 if ui.add(red).clicked() {
                     self.delete_file(ctx, i);
                     self.confirm_delete = None;
                 }
-                if ui.button("Abbrechen").clicked() {
+                if ui.button(tr("Abbrechen")).clicked() {
                     self.confirm_delete = None;
                 }
             });
@@ -1498,7 +1827,7 @@ impl App {
     }
 
     fn notify(&mut self, ctx: &egui::Context, msg: &str) {
-        self.toast = Some((msg.into(), ctx.input(|i| i.time) + 3.5));
+        self.toast = Some((uebersetzt(msg), ctx.input(|i| i.time) + 3.5));
     }
 
     fn shortcuts(&mut self, ctx: &egui::Context) -> Option<Action> {
@@ -1547,6 +1876,7 @@ impl App {
             "explain": self.explain,
             "clippy": self.clippy,
             "update": self.update_beim_start,
+            "format": self.format_beim_speichern,
             "db_dir": self.db_dir,
         });
         // shortcut: Fehler beim Speichern der Einstellungen werden verschluckt, nur Komfort-Daten
@@ -1574,7 +1904,7 @@ impl App {
                 *field = x.to_owned();
             }
         }
-        for (key, field) in [("explain", &mut self.explain), ("clippy", &mut self.clippy), ("update", &mut self.update_beim_start)] {
+        for (key, field) in [("explain", &mut self.explain), ("clippy", &mut self.clippy), ("update", &mut self.update_beim_start), ("format", &mut self.format_beim_speichern)] {
             if let Some(b) = v[key].as_bool() {
                 *field = b;
             }
@@ -1641,12 +1971,12 @@ impl App {
                 let r = Rect::from_center_size(pos2(cx, full.center().y), vec2(w, 26.0));
                 let resp = ui
                     .interact(r, Id::unique("command_center"), Sense::click())
-                    .on_hover_text("Strg+P  ·  Befehle: Strg+Umschalt+P");
+                    .on_hover_text(tr("Strg+P  ·  Befehle: Strg+Umschalt+P"));
                 let bg = if resp.hovered() { t.selected } else { t.hover };
                 ui.painter().rect_filled(r, 13.0, bg);
                 let label = match self.active {
                     Some(i) => format!("{}  {}", ic::MAGNIFYING_GLASS, self.files[i].name()),
-                    None => format!("{}  Datei oder Befehl suchen", ic::MAGNIFYING_GLASS),
+                    None => format!("{}  {}", ic::MAGNIFYING_GLASS, tr("Datei oder Befehl suchen")),
                 };
                 ui.painter().text(r.center(), Align2::CENTER_CENTER, label, FontId::proportional(13.0), t.dim);
                 if resp.clicked() {
@@ -1683,7 +2013,7 @@ impl App {
                     ui.painter().circle_filled(c, 8.0, t.accent);
                     ui.painter().text(c, Align2::CENTER_CENTER, badge, FontId::proportional(10.0), t.on_accent);
                 }
-                if resp.on_hover_text(tip).clicked() {
+                if resp.on_hover_text(tr(tip)).clicked() {
                     *act = Some(if on { Action::ToggleSidebar } else { Action::ShowView(view) });
                 }
             }
@@ -1746,9 +2076,9 @@ impl App {
                     if let Some(i) = self.active {
                         let (l, c) = self.cursor;
                         for s in [
-                            language(self.files[i].name()).to_owned(),
+                            tr(language(self.files[i].name())).to_owned(),
                             "UTF-8".to_owned(),
-                            format!("Zeile {l}, Spalte {c}"),
+                            format!("{} {l}, {} {c}", tr("Zeile"), tr("Spalte")),
                         ] {
                             ui.label(RichText::new(s).size(12.0));
                             ui.add_space(12.0);
@@ -1777,7 +2107,7 @@ impl App {
             ui.horizontal(|ui| {
                 ui.set_height(48.0);
                 ui.add_space(16.0);
-                ui.label(RichText::new(title).size(15.0).color(t.strong).strong());
+                ui.label(RichText::new(tr(title)).size(15.0).color(t.strong).strong());
                 if self.view == View::Explorer {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.add_space(8.0);
@@ -1802,7 +2132,14 @@ impl App {
             ScrollArea::vertical().id_salt(title).auto_shrink([false, false]).show(ui, |ui| match self.view {
                 View::Explorer => {
                     ui.spacing_mut().item_spacing.y = 0.0;
-                    if self.files.is_empty() {
+                    if self.laedt {
+                        padded(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.spinner();
+                                ui.label(RichText::new(tr("Projekt wird geladen …")).size(13.0).color(t.dim));
+                            });
+                        });
+                    } else if self.files.is_empty() {
                         padded(ui, |ui| {
                             ui.label(RichText::new(tr("Noch keine Dateien")).size(13.0).color(t.dim));
                             ui.add_space(4.0);
@@ -1820,7 +2157,7 @@ impl App {
                     let rest = ui.allocate_response(ui.available_size(), Sense::click());
                     rest.context_menu(|ui| {
                         ui.set_min_width(180.0);
-                        if ui.button(format!("{}  Neue Rust-Datei", ic::FILE_PLUS)).clicked() {
+                        if ui.button(format!("{}  {}", ic::FILE_PLUS, tr("Neue Rust-Datei"))).clicked() {
                             *act = Some(Action::NewFile);
                             ui.close();
                         }
@@ -1886,7 +2223,7 @@ impl App {
             }
             resp.context_menu(|ui| {
                 ui.set_min_width(180.0);
-                if ui.button(format!("{}  Neue Rust-Datei", ic::FILE_PLUS)).clicked() {
+                if ui.button(format!("{}  {}", ic::FILE_PLUS, tr("Neue Rust-Datei"))).clicked() {
                     self.new_file_in(&format!("{path}/"));
                     ui.close();
                 }
@@ -1897,6 +2234,9 @@ impl App {
         }
         for (name, i) in files {
             let (r, resp) = list_row(ui, 23.0, self.active == Some(i), &t);
+            if !ui.is_rect_visible(r) && self.rename.as_ref().is_none_or(|(k, _)| *k != i) {
+                continue;
+            }
             let (icon, col) = file_icon(&name, &t);
             row_text(ui, r, indent + 16.0, icon, 16.0, col);
             // Wird die Datei gerade umbenannt? Dann Textfeld statt Name zeigen
@@ -1916,7 +2256,7 @@ impl App {
                 ui.advance_cursor_after_rect(r);
                 continue;
             }
-            let change = self.changes.iter().find(|c| c.path == self.files[i].path);
+            let change = self.changes.binary_search_by(|c| c.path.cmp(&self.files[i].path)).ok().map(|k| &self.changes[k]);
             let col = change.map_or(t.fg, |c| change_color(c.kind, &t));
             let clip = r.with_max_x(r.right() - 26.0);
             row_text(ui, clip, indent + 38.0, &name, 13.5, col);
@@ -1930,7 +2270,7 @@ impl App {
             // Rechtsklick-Menü
             resp.context_menu(|ui| {
                 ui.set_min_width(180.0);
-                if ui.button(format!("{}  Neue Rust-Datei", ic::FILE_PLUS)).clicked() {
+                if ui.button(format!("{}  {}", ic::FILE_PLUS, tr("Neue Rust-Datei"))).clicked() {
                     self.new_file_in(prefix);
                     ui.close();
                 }
@@ -1938,17 +2278,17 @@ impl App {
                     (ic::PENCIL_SIMPLE, "Umbenennen", Action::StartRename(i)),
                     (ic::COPY, "Duplizieren", Action::Duplicate(i)),
                 ] {
-                    if ui.button(format!("{icon}  {label}")).clicked() {
+                    if ui.button(format!("{icon}  {}", tr(label))).clicked() {
                         *act = Some(a);
                         ui.close();
                     }
                 }
-                if ui.button(format!("{}  Pfad kopieren", ic::LINK)).clicked() {
+                if ui.button(format!("{}  {}", ic::LINK, tr("Pfad kopieren"))).clicked() {
                     ui.ctx().copy_text(format!("{prefix}{name}"));
                     ui.close();
                 }
                 ui.separator();
-                if ui.button(RichText::new(format!("{}  Löschen", ic::TRASH)).color(t.red)).clicked() {
+                if ui.button(RichText::new(format!("{}  {}", ic::TRASH, tr("Löschen"))).color(t.red)).clicked() {
                     *act = Some(Action::AskDelete(i));
                     ui.close();
                 }
@@ -1959,7 +2299,7 @@ impl App {
     fn search_view(&mut self, ui: &mut Ui, act: &mut Option<Action>) {
         let t = self.theme;
         input(ui, &mut self.search, "Suchen");
-        ui.checkbox(&mut self.match_case, "Groß-/Kleinschreibung");
+        ui.checkbox(&mut self.match_case, tr("Groß-/Kleinschreibung"));
         if self.search.is_empty() {
             return;
         }
@@ -1992,9 +2332,9 @@ impl App {
         }
         ui.add_space(8.0);
         let msg = match total {
-            0 => "Keine Ergebnisse".to_owned(),
-            1 => "1 Zeile gefunden".to_owned(),
-            n => format!("{n} Zeilen gefunden"),
+            0 => tr("Keine Ergebnisse").to_owned(),
+            1 => tr("1 Zeile gefunden").to_owned(),
+            n => format!("{n} {}", tr("Zeilen gefunden")),
         };
         ui.label(RichText::new(msg).color(t.dim));
     }
@@ -2002,17 +2342,17 @@ impl App {
     fn git_view(&mut self, ui: &mut Ui, act: &mut Option<Action>) {
         let t = self.theme;
         let Some(root) = self.root.clone() else {
-            ui.label(RichText::new("Erst einen Ordner öffnen").color(t.dim));
+            ui.label(RichText::new(tr("Erst einen Ordner öffnen")).color(t.dim));
             return;
         };
         if !self.git_ok {
-            ui.label(RichText::new("Der Ordner ist kein Git-Repository").color(t.dim));
+            ui.label(RichText::new(tr("Der Ordner ist kein Git-Repository")).color(t.dim));
             return;
         }
         input(ui, &mut self.commit_msg, "Commit-Nachricht");
         let ready = !self.commit_msg.trim().is_empty() && self.changes.iter().any(|c| c.staged);
         if primary_button(ui, &format!("{}  Commit", ic::CHECK), ready, &t)
-            .on_disabled_hover_text("Erst Nachricht schreiben und was bereitstellen")
+            .on_disabled_hover_text(tr("Erst Nachricht schreiben und was bereitstellen"))
             .clicked()
         {
             let msg = self.commit_msg.trim().to_owned();
@@ -2041,9 +2381,12 @@ impl App {
                 continue;
             }
             ui.add_space(8.0);
-            ui.label(RichText::new(title).size(12.0).color(t.dim));
+            ui.label(RichText::new(tr(title)).size(12.0).color(t.dim));
             for c in self.changes.iter_mut().filter(|c| c.staged == staged) {
                 let (r, resp) = list_row(ui, 24.0, false, &t);
+                if !ui.is_rect_visible(r) {
+                    continue;
+                }
                 let name = c.path.rsplit('/').next().unwrap_or(&c.path);
                 let (icon, col) = file_icon(name, &t);
                 row_text(ui, r, 6.0, icon, 15.0, col);
@@ -2070,13 +2413,16 @@ impl App {
         }
         if self.changes.is_empty() {
             ui.add_space(8.0);
-            ui.label(RichText::new("Keine Änderungen").color(t.dim));
+            ui.label(RichText::new(tr("Keine Änderungen")).color(t.dim));
         }
     }
 
     fn ensure_wissen(&mut self) {
         if self.wissen.is_none() {
             self.wissen = Some(analyse::Wissen::laden(std::path::Path::new(&self.db_dir)));
+        }
+        if let Some(Ok(w)) = &mut self.wissen {
+            w.englisch = english();
         }
     }
 
@@ -2114,20 +2460,22 @@ impl App {
         ui.add_space(12.0);
         let title = if a == b { format!("{} {}", tr("Zeile"), a + 1) } else { format!("{} {}–{}", tr("Zeilen"), a + 1, b + 1) };
         ui.label(RichText::new(title).size(13.0).color(t.dim).strong());
+        let ort = self.root.as_deref().map(|r| (r, self.files[active].path.as_str()));
+        let mut hints: Vec<analyse::Hinweis> = lines.iter().flat_map(|l| w.zeile_in(l, text, ort)).collect();
         if a != b {
-            if let Some(satz) = w.block(&lines) {
+            if let Some(satz) = w.block_aus(&hints) {
                 ui.add(egui::Label::new(RichText::new(satz).color(t.strong)).wrap());
                 ui.add_space(6.0);
             }
         }
-        let mut hints: Vec<analyse::Hinweis> = Vec::new();
-        for l in &lines {
-            for h in w.zeile_in(l, text) {
-                if !hints.contains(&h) {
-                    hints.push(h);
-                }
+        let mut schon: Vec<analyse::Hinweis> = Vec::new();
+        hints.retain(|h| {
+            let neu = !schon.contains(h);
+            if neu {
+                schon.push(h.clone());
             }
-        }
+            neu
+        });
         if hints.is_empty() {
             ui.label(RichText::new(tr("Hier gibt's nichts zu erklären.")).color(t.dim));
         }
@@ -2190,8 +2538,8 @@ impl App {
     fn bottom_panel(&mut self, root: &mut Ui, ctx: &egui::Context, act: &mut Option<Action>) {
         let t = self.theme;
         let problems_label = match self.problems.len() {
-            0 => "Probleme".to_owned(),
-            n => format!("Probleme  {n}"),
+            0 => tr("Probleme").to_owned(),
+            n => format!("{}  {n}", tr("Probleme")),
         };
         let max_h = (ctx.content_rect().height() * 0.6).max(100.0);
         let panel = egui::Panel::bottom("panel").resizable(true).default_size(210.0);
@@ -2206,7 +2554,7 @@ impl App {
                     (PanelTab::Terminal, "Terminal"),
                 ] {
                     let on = self.panel_tab == tab;
-                    let text = RichText::new(label).size(13.0).color(if on { t.strong } else { t.dim });
+                    let text = RichText::new(tr(label)).size(13.0).color(if on { t.strong } else { t.dim });
                     let resp = ui.add(egui::Label::new(text).sense(Sense::click()));
                     if on {
                         let y = resp.rect.bottom() + 5.0;
@@ -2244,7 +2592,7 @@ impl App {
                         PanelTab::Terminal => self.terminal(ui),
                         PanelTab::Output => {
                             if self.output.is_empty() {
-                                ui.label(RichText::new("Noch keine Ausgabe").color(t.dim));
+                                ui.label(RichText::new(tr("Noch keine Ausgabe")).color(t.dim));
                             }
                             for line in &self.output {
                                 ui.label(RichText::new(line).monospace());
@@ -2259,20 +2607,24 @@ impl App {
     fn problems(&mut self, ui: &mut Ui, act: &mut Option<Action>) {
         let t = self.theme;
         if self.problems.is_empty() {
-            ui.label(RichText::new("Keine Probleme gefunden").color(t.dim));
+            ui.label(RichText::new(tr("Keine Probleme gefunden")).color(t.dim));
         }
         let n = self.problems.iter().filter(|p| !p.fixes.is_empty()).count();
         if n > 0 && link(ui, ic::WRENCH, &format!("{} ({n})", tr("Alle beheben")), &t).on_hover_text(tr("Setzt alle Korrekturen ein. Was danach nicht mehr kompiliert, nimmt Syntax zurück.")).clicked() {
             *act = Some(Action::FixAll);
         }
+        let dateien: HashMap<&str, usize> = self.files.iter().enumerate().map(|(i, f)| (f.path.as_str(), i)).collect();
         for (idx, p) in self.problems.iter().enumerate() {
             // Datei gelöscht oder umbenannt? Dann Problem überspringen
-            let Some(file) = self.files.iter().position(|f| f.path == p.path) else { continue };
+            let Some(&file) = dateien.get(p.path.as_str()) else { continue };
             let (icon, col) = if p.is_error { (ic::X_CIRCLE, t.red) } else { (ic::WARNING, t.yellow) };
             let (r, resp) = list_row(ui, 24.0, false, &t);
+            if !ui.is_rect_visible(r) {
+                continue; // tausende Warnungen: nur setzen und übersetzen, was man sieht
+            }
             row_text(ui, r, 4.0, icon, 15.0, col);
             let m = row_text(ui, r, 26.0, &meldung(&p.msg), 13.0, t.fg);
-            let place = format!("{}  Zeile {}", p.path, p.line + 1);
+            let place = format!("{}  {} {}", p.path, tr("Zeile"), p.line + 1);
             row_text(ui, r, m.right() - r.left() + 12.0, &place, 12.0, t.dim);
             let resp = resp.on_hover_ui(|ui| problem_tip(ui, p, &t));
             if !p.fixes.is_empty() {
@@ -2369,10 +2721,10 @@ impl App {
         }
         self.find_cur = self.find_cur.min(n.saturating_sub(1));
         let (label, label_col) = match n {
-            _ if self.find_err => ("Ungültig".to_owned(), t.red),
+            _ if self.find_err => (tr("Ungültig").to_owned(), t.red),
             0 if query.is_empty() => (String::new(), t.fg),
-            0 => ("Keine Ergebnisse".to_owned(), t.red),
-            _ => (format!("{} von {n}", self.find_cur + 1), t.fg),
+            0 => (tr("Keine Ergebnisse").to_owned(), t.red),
+            _ => (format!("{} {} {n}", self.find_cur + 1, tr("von")), t.fg),
         };
         let w = 440.0;
         let x = (editor.right() - w - 20.0).max(editor.left() + 4.0);
@@ -2390,7 +2742,7 @@ impl App {
                     let opts_w = 3.0 * 22.0 + 2.0;
                     let text_r = Rect::from_min_max(field.min + vec2(6.0, 0.0), pos2(field.right() - opts_w, field.bottom()));
                     let edit = TextEdit::singleline(query)
-                        .hint_text("Suchen (⇅ für Verlauf)")
+                        .hint_text(tr("Suchen (⇅ für Verlauf)"))
                         .frame(Frame::NONE)
                         .margin(Margin::ZERO);
                     let resp = ui.put(text_r, edit);
@@ -2413,7 +2765,7 @@ impl App {
                     ];
                     for (k, (label, tip)) in opts.into_iter().enumerate() {
                         let r = Rect::from_min_size(pos2(field.right() - opts_w + k as f32 * 22.0, field.top() + 2.0), vec2(20.0, 20.0));
-                        let resp = ui.interact(r, Id::unique(("find_opt", k)), Sense::click()).on_hover_text(tip);
+                        let resp = ui.interact(r, Id::unique(("find_opt", k)), Sense::click()).on_hover_text(tr(tip));
                         let on = &mut self.find_opts[k];
                         if resp.clicked() {
                             *on ^= true;
@@ -2505,7 +2857,7 @@ impl App {
         let mut bui = ui.new_child(UiBuilder::new().max_rect(body));
         ScrollArea::vertical().id_salt(("settings", self.settings_tab as u8)).auto_shrink([false, false]).show(&mut bui, |ui| {
             Frame::new().inner_margin(Margin { left: 36, right: 36, top: 22, bottom: 40 }).show(ui, |ui| {
-                ui.set_max_width(760.0);
+                ui.set_max_width(ui.available_width().min(760.0));
                 match self.settings_tab {
                     STab::Look => changed |= self.settings_look(ui),
                     STab::Analyse => changed |= self.settings_analyse(ui),
@@ -2622,6 +2974,9 @@ impl App {
                     self.check_again = true;
                 }
             });
+            setting_row(ui, &t, "Beim Speichern formatieren", "Wie cargo fmt, mit den Regeln aus deiner rustfmt.toml", |ui| {
+                changed |= toggle(ui, &mut self.format_beim_speichern, &t).changed();
+            });
             setting_row(ui, &t, "Erklär-Hinweise im Code", "Graue Erklärung hinter der Zeile, nie in der Datei", |ui| {
                 changed |= toggle(ui, &mut self.explain, &t).changed();
             });
@@ -2701,6 +3056,7 @@ impl App {
                 setting_row(ui, &t, name, sub, |ui| {
                     if ui.radio(english() == en, "").clicked() && english() != en {
                         ENGLISH.store(en, std::sync::atomic::Ordering::Relaxed);
+                        self.ensure_wissen();
                         changed = true;
                     }
                 });
@@ -2803,7 +3159,7 @@ impl App {
                 if resp.hovered() {
                     ui.painter().rect_filled(r, 4.0, t.hover);
                 }
-                row_text(ui, r, 10.0, label, 13.5, t.fg);
+                row_text(ui, r, 10.0, tr(label), 13.5, t.fg);
                 let kp = r.right_center() - vec2(10.0, 0.0);
                 ui.painter().text(kp, Align2::RIGHT_CENTER, &key, FontId::proportional(12.5), t.dim);
                 if resp.clicked() {
@@ -2817,10 +3173,13 @@ impl App {
         let t = self.theme;
         let (bar, _) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::hover());
         ui.painter().rect_filled(bar, 0.0, t.editor);
-        let run = bar.with_min_x(bar.right() - 40.0);
+        let run = bar.with_min_x(bar.right() - 72.0);
         let mut run_ui = ui.new_child(UiBuilder::new().max_rect(run).layout(Layout::left_to_right(Align::Center)));
-        if icon_button(&mut run_ui, ic::PLAY, 16.0, vec2(30.0, 26.0), "Starten (F5)", &t, None).clicked() {
+        if icon_button(&mut run_ui, ic::PLAY, 16.0, vec2(30.0, 26.0), &format!("{} (F5)", tr("Starten")), &t, None).clicked() {
             *act = Some(Action::Run);
+        }
+        if icon_button(&mut run_ui, ic::FLASK, 16.0, vec2(30.0, 26.0), &format!("{} (F6)", tr("Tests starten")), &t, None).clicked() {
+            *act = Some(Action::Test);
         }
         let tabs_rect = bar.with_max_x(run.left());
         let mut tabs_ui = ui.new_child(UiBuilder::new().max_rect(tabs_rect).layout(Layout::left_to_right(Align::Min)));
@@ -2874,7 +3233,8 @@ impl App {
     fn code(&mut self, ui: &mut Ui, active: usize) {
         let t = self.theme;
         let font = FontId::monospace(self.font_size);
-        let (row_h, char_w) = ui.fonts_mut(|f| (f.row_height(&font), f.glyph_width(&font, '0')));
+        // Abstand zweier Zeilen im fertigen Text: `row_height` ist nicht auf ganze Pixel gerundet und läge weit unten daneben
+        let (row_h, char_w) = ui.fonts_mut(|f| (f.layout_no_wrap("0\n0".into(), font.clone(), t.fg).rows[1].pos.y, f.glyph_width(&font, '0')));
         let area = ui.available_rect_before_wrap();
         let lines = self.files[active].text.split('\n').count();
         let gutter_w = char_w * lines.to_string().len().max(3) as f32 + 34.0;
@@ -2939,8 +3299,9 @@ impl App {
             if self.explain && !self.settings {
                 if let Some(Ok(w)) = &self.wissen {
                     let (a, b) = self.sel_lines;
+                    let ort = self.root.as_deref().map(|r| (r, self.files[active].path.as_str()));
                     for (n, l) in self.files[active].text.split('\n').enumerate().skip(a).take((b - a + 1).min(60)) {
-                        let hs = w.zeile_in(l, &self.files[active].text);
+                        let hs = w.zeile_in(l, &self.files[active].text, ort);
                         if !hs.is_empty() {
                             let text: Vec<&str> = hs.iter().take(3).map(|h| h.text.as_str()).collect();
                             if let Some(&(s, len)) = starts.get(n) {
@@ -2990,9 +3351,9 @@ impl App {
         if let Some(p) = ui.input(|i| i.pointer.press_origin().filter(|_| i.pointer.primary_pressed())) {
             let name = self.complete_rows.iter().find(|(r, _)| r.contains(p)).map(|(_, n)| n.clone());
             let cursor = egui::text_edit::TextEditState::load(ui.ctx(), id).and_then(|st| st.cursor.char_range()).map(|r| r.primary.index.0);
-            if let (Some(name), Some(c)) = (name, cursor) {
+            if let (Some((name, methode)), Some(c)) = (name, cursor) {
                 let text = &mut self.files[active].text;
-                set_cursor(ui.ctx(), id, neu::vorschlag_einsetzen(text, c, &name));
+                set_cursor(ui.ctx(), id, neu::vorschlag_einsetzen(text, c, &name, methode));
                 self.complete_rows.clear();
                 ui.memory_mut(|m| m.request_focus(id));
                 ui.ctx().request_repaint();
@@ -3032,7 +3393,7 @@ impl App {
         let problems = &self.problems;
         let fix_req = &mut self.fix_req;
         let (comp_sel, comp_open, comp_skip) = (&mut self.complete_sel, &mut self.complete_open, &mut self.complete_skip);
-        let mut popup: Option<(Pos2, Vec<(String, String)>)> = None;
+        let mut popup: Option<(Pos2, Vec<Vorschlag>)> = None;
         let text = &mut self.files[active].text;
         let cursor = &mut self.cursor;
         let sel = &mut self.sel_lines;
@@ -3116,8 +3477,9 @@ impl App {
             #[cfg(neu)]
             if let Some(pos) = o.response.hover_pos() {
                 let zeichen = o.galley.cursor_from_pos(pos - o.galley_pos).index.0;
+                let ort = typ_quelle.as_ref().map(|(r, p)| (r.as_path(), p.as_str()));
                 let zeile = o.galley.text().chars().take(zeichen).filter(|&z| z == '\n').count();
-                let tip = erklaeren.then_some(wissen).flatten().and_then(|w| neu::wort_erklaerung(w, o.galley.text(), zeichen)).map(|(_, t)| t);
+                let tip = erklaeren.then_some(wissen).flatten().and_then(|w| neu::wort_erklaerung(w, o.galley.text(), ort, zeichen)).map(|(_, t)| t);
                 let typ = typ_quelle.as_ref().and_then(|(r, p)| neu::typ_hover(r, p, o.galley.text(), zeichen));
                 let typ = typ.map(|t| if english() { t.replace("{Ganzzahl}", "{integer}").replace("{Kommazahl}", "{float}") } else { t });
                 if !err_lines.contains_key(&zeile) && (tip.is_some() || typ.is_some()) {
@@ -3158,16 +3520,24 @@ impl App {
                     if comp_skip.is_some_and(|k| k != s) {
                         *comp_skip = None;
                     }
-                    let items = if before[..s].ends_with('.') && !word.is_empty() && *comp_skip != Some(s) { w.vorschlaege(&word, 8) } else { Vec::new() };
+                    let items = if before[..s].ends_with('.') && !word.is_empty() && *comp_skip != Some(s) {
+                        #[cfg(neu)]
+                        let v = neu::vorschlaege(w, text, typ_quelle.as_ref().map(|(r, p)| (r.as_path(), p.as_str())), s - 1, &word, 8);
+                        #[cfg(not(neu))]
+                        let v = w.vorschlaege(&word, 8).into_iter().map(|(n, t)| (n.to_owned(), t.to_owned(), true)).collect::<Vec<_>>();
+                        v
+                    } else {
+                        Vec::new()
+                    };
                     if !items.is_empty() {
                         *comp_sel = (*comp_sel).min(items.len() - 1);
                         match comp_key {
                             Some(1) => *comp_sel = (*comp_sel + 1) % items.len(),
                             Some(2) => *comp_sel = (*comp_sel + items.len() - 1) % items.len(),
                             Some(3) => {
-                                let name = items[*comp_sel].0;
-                                text.replace_range(s..b, &format!("{name}()"));
-                                set_cursor(ui.ctx(), id, c - word.chars().count() + name.chars().count() + 1);
+                                let (name, _, methode) = &items[*comp_sel];
+                                text.replace_range(s..b, &format!("{name}{}", if *methode { "()" } else { "" }));
+                                set_cursor(ui.ctx(), id, c - word.chars().count() + name.chars().count() + usize::from(*methode));
                                 ui.ctx().request_repaint();
                             }
                             Some(_) => *comp_skip = Some(s),
@@ -3176,7 +3546,7 @@ impl App {
                         if !matches!(comp_key, Some(3) | Some(4)) {
                             shown = true;
                             let pos = at(c).left_bottom() + vec2(-4.0, 4.0);
-                            popup = Some((pos, items.into_iter().map(|(n, t)| (n.to_owned(), t.to_owned())).collect()));
+                            popup = Some((pos, items));
                         }
                     }
                 }
@@ -3200,7 +3570,7 @@ impl App {
         });
         let (text_top, row_h) = out.inner;
         if let Some((pos, items)) = popup {
-            self.complete_rows = completion_popup(ui.ctx(), id, pos, &items, self.complete_sel, &t).into_iter().zip(items.iter().map(|(n, _)| n.clone())).collect();
+            self.complete_rows = completion_popup(ui.ctx(), id, pos, &items, self.complete_sel, &t).into_iter().zip(items.iter().map(|(n, _, m)| (n.clone(), *m))).collect();
         } else {
             self.complete_rows.clear();
         }
@@ -3301,15 +3671,15 @@ impl App {
                 }
                 let items: Vec<(String, String, Action)> = if let Some(q) = query.strip_prefix('>') {
                     let q = q.trim().to_lowercase();
-                    let hits = COMMANDS.iter().zip(&hints).filter(|(c, _)| c.0.to_lowercase().contains(&q));
-                    hits.map(|(c, h)| (c.0.into(), h.clone(), c.1)).collect()
+                    let hits = COMMANDS.iter().zip(&hints).filter(|(c, _)| [c.0, tr(c.0)].iter().any(|n| n.to_lowercase().contains(&q)));
+                    hits.map(|(c, h)| (tr(c.0).into(), h.clone(), c.1)).collect()
                 } else {
                     let q = query.trim().to_lowercase();
                     let hits = self.files.iter().enumerate().filter(|(_, f)| f.path.to_lowercase().contains(&q));
                     hits.map(|(i, f)| (f.name().into(), f.path.clone(), Action::OpenFile(i, None))).collect()
                 };
                 if items.is_empty() {
-                    ui.label(RichText::new("Keine Treffer").color(t.dim));
+                    ui.label(RichText::new(tr("Keine Treffer")).color(t.dim));
                     return;
                 }
                 let n = items.len();
@@ -3369,7 +3739,7 @@ fn padded(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
 }
 
 fn input(ui: &mut Ui, text: &mut String, hint: &str) -> Response {
-    ui.add(TextEdit::singleline(text).hint_text(hint).desired_width(f32::INFINITY).margin(Margin::symmetric(8, 5)))
+    ui.add(TextEdit::singleline(text).hint_text(tr(hint)).desired_width(f32::INFINITY).margin(Margin::symmetric(8, 5)))
 }
 
 fn set_cursor(ctx: &egui::Context, id: Id, char_index: usize) {
@@ -3395,7 +3765,7 @@ fn icon_button(ui: &mut Ui, icon: &str, px: f32, size: egui::Vec2, tip: &str, t:
         col = if hover.is_some() { Color32::WHITE } else { t.strong };
     }
     ui.painter().text(r.center(), Align2::CENTER_CENTER, icon, FontId::proportional(px), col);
-    resp.on_hover_text(tip)
+    resp.on_hover_text(tr(tip))
 }
 
 fn list_row(ui: &mut Ui, h: f32, selected: bool, t: &Theme) -> (Rect, Response) {
@@ -3455,9 +3825,6 @@ fn theme_card(p: &egui::Painter, r: Rect, th: &Theme, name: &str, on: bool, hove
 }
 
 /// Ersetzt `old` als ganzes Wort überall im Text durch `new`.
-// shortcut: nur in dieser Datei; für pub-Funktionen über Dateien hinweg bräuchte es einen echten Rename
-#[cfg(neu)]
-use neu::umbenennen as rename_word;
 #[cfg(not(neu))]
 fn rename_word(text: &str, old: &str, new: &str) -> String {
     let Ok(hits) = backend::find_matches(text, old, true, true, false) else { return text.to_owned() };
@@ -3473,13 +3840,13 @@ fn rename_word(text: &str, old: &str, new: &str) -> String {
 
 /// Liste der Vorschläge unter dem Cursor: Methode und was sie tut
 /// Zeichnet die Vorschlagsliste; gibt zurück, wo die Zeilen stehen (zum Auswählen mit der Maus).
-fn completion_popup(ctx: &egui::Context, id: Id, pos: Pos2, items: &[(String, String)], sel: usize, t: &Theme) -> Vec<Rect> {
+fn completion_popup(ctx: &egui::Context, id: Id, pos: Pos2, items: &[Vorschlag], sel: usize, t: &Theme) -> Vec<Rect> {
     let mut zeilen = Vec::new();
     egui::Area::new(id.with("vorschlaege")).fixed_pos(pos).order(egui::Order::Foreground).interactable(cfg!(neu)).show(ctx, |ui| {
         Frame::new().fill(t.popup).corner_radius(8).inner_margin(4).show(ui, |ui| {
             ui.set_width(420.0);
             ui.spacing_mut().item_spacing.y = 0.0;
-            for (k, (name, what)) in items.iter().enumerate() {
+            for (k, (name, what, _)) in items.iter().enumerate() {
                 let (r, resp) = ui.allocate_exact_size(vec2(420.0, 24.0), Sense::hover());
                 zeilen.push(r);
                 if k == sel || cfg!(neu) && resp.hovered() {
@@ -3553,6 +3920,15 @@ fn link(ui: &mut Ui, icon: &str, label: &str, t: &Theme) -> Response {
 /// Korrektur zurücknehmen? Nur wenn sie mehr Fehler gemacht hat und die Datei seitdem keiner angefasst hat.
 fn zuruecknehmen(fehler_vorher: usize, fehler_jetzt: usize, text_jetzt: &str, text_nach_korrektur: &str) -> bool {
     fehler_jetzt > fehler_vorher && text_jetzt == text_nach_korrektur
+}
+
+/// Cursor nach dem Formatieren: vor demselben Zeichen wie vorher, Leerraum zählt nicht
+fn gleiche_stelle(alt: &str, neu: &str, zeichen: usize) -> usize {
+    let davor = alt.chars().take(zeichen).filter(|z| !z.is_whitespace()).count();
+    if davor == 0 {
+        return 0;
+    }
+    neu.chars().enumerate().filter(|(_, z)| !z.is_whitespace()).nth(davor - 1).map_or_else(|| neu.chars().count(), |(i, _)| i + 1)
 }
 
 /// Pfad aus cargo (relativ zur Cargo.toml in `dir`) umrechnen auf relativ zum geöffneten Ordner `root`.
@@ -3800,15 +4176,34 @@ mod tests {
         assert_eq!(key_text(&keys[0].1), "Strg+Umschalt+P");
     }
 
+    /// Wartet, bis der Hintergrund den Ordner gelesen hat
+    fn fertig_laden(app: &mut App, ctx: &egui::Context) {
+        for _ in 0..1000 {
+            app.poll(ctx);
+            if !app.laedt {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("Ordner nicht geladen");
+    }
+
     #[test]
     fn projekt_schliessen_und_wechseln() {
         let dir = std::env::temp_dir().join(format!("syntax-projekt-{}", std::process::id()));
+        std::fs::remove_dir_all(&dir).ok(); // Rest eines früheren Laufs mit derselben Prozessnummer
         for p in ["a", "b"] {
             backend::save(&dir, &format!("{p}/{p}.rs"), p, false).unwrap();
         }
         let ctx = egui::Context::default();
         let mut app = App::default();
         app.open_folder(&ctx, dir.join("a"));
+        app.run_action(&ctx, Action::CloseFolder);
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        app.poll(&ctx);
+        assert!(app.files.is_empty(), "beim Laden geschlossen: es kommt nichts mehr nach");
+        app.open_folder(&ctx, dir.join("a"));
+        fertig_laden(&mut app, &ctx);
         app.open(0);
         let alt = app.tx.clone();
         app.run_action(&ctx, Action::CloseFolder);
@@ -3816,6 +4211,7 @@ mod tests {
         assert!(alt.send(Msg::Changed(Vec::new())).is_err(), "Nachrichten vom alten Projekt kommen nicht mehr an");
 
         app.open_folder(&ctx, dir.join("b"));
+        fertig_laden(&mut app, &ctx);
         assert_eq!(app.files.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(), ["b.rs"]);
         // ungespeichert: erst fragen, nichts wegwerfen
         app.files[0].text = "neu".into();
@@ -3831,6 +4227,65 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
+    /// Neuer deutscher Text ohne Übersetzung fällt hier auf, statt in der englischen Oberfläche
+    #[test]
+    fn oberflaeche_ganz_auf_englisch() {
+        let en: HashMap<&str, &str> = EN.iter().copied().collect();
+        assert_eq!(en.len(), EN.len(), "Text doppelt");
+        for (name, _) in COMMANDS {
+            assert!(en.contains_key(name), "{name}");
+        }
+        let literal = regex::Regex::new(r#""((?:[^"\\]|\\.)*)""#).unwrap();
+        let deutsch = regex::Regex::new(r"[äöüÄÖÜß]|\b(Datei|Dateien|Zeile|Zeilen|Spalte|Ordner|Befehl|Suche|Suchen|Probleme|Ausgabe|Fertig|Abbrechen|Speichern|Kein|Keine|Noch|Erst|Neue|Nur|nicht|und|der|die|das|den|ein|einen|ist|mit|von|zum)\b").unwrap();
+        let code = include_str!("main.rs").split("\nmod tests").next().unwrap();
+        let offen: Vec<&str> = code
+            .lines()
+            .filter(|z| !z.trim_start().starts_with("//"))
+            .flat_map(|z| literal.captures_iter(z).map(|c| c.get(1).unwrap().as_str()))
+            // "Löschen fehlgeschlagen: {e}" übersetzt `uebersetzt`
+            .filter(|t| deutsch.is_match(t) && !en.contains_key(t.split(": {").next().unwrap_or(t)))
+            .collect();
+        assert!(offen.is_empty(), "ohne Englisch: {offen:#?}");
+    }
+
+    #[test]
+    fn cursor_nach_dem_formatieren() {
+        let (alt, neu) = ("fn  a( ){b();}", "fn a() {\n    b();\n}\n");
+        assert_eq!(gleiche_stelle(alt, neu, alt.find('b').unwrap() + 1), neu.find('b').unwrap() + 1);
+        assert_eq!(gleiche_stelle(alt, neu, 0), 0);
+        assert_eq!(gleiche_stelle(alt, neu, 99), neu.trim_end().len());
+    }
+
+    #[cfg(neu)]
+    #[test]
+    fn umbenennen_ganz_oder_gar_nicht() {
+        let dir = std::env::temp_dir().join("syntax_test_umbenennen");
+        std::fs::remove_dir_all(&dir).ok();
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::write(dir.join("Cargo.toml"), "[package]\nname = \"x\"\nversion = \"0.1.0\"\n").unwrap();
+        let (haupt, modul) = ("mod a;\nfn main() {\n    a::laden();\n}\n", "pub fn laden() {}\n");
+        std::fs::write(dir.join("src/main.rs"), haupt).unwrap();
+        std::fs::write(dir.join("src/a.rs"), modul).unwrap();
+        let ctx = egui::Context::default();
+        let mut app = App { root: Some(dir.clone()), ..App::default() };
+        app.files = backend::load_folder(&dir).into_iter().map(|(path, text, crlf)| File { saved: text.clone(), path, text, crlf, on_disk: true }).collect();
+        app.checking = true; // kein echtes cargo im Test
+        let lies = |p: &str| std::fs::read_to_string(dir.join(p)).unwrap();
+        let u = |neu: &str| Umbenennen { datei: "src/a.rs".into(), byte: 7, alt: "laden".into(), neu: neu.into(), fehler: None, frisch: false };
+        assert!(app.umbenennen_jetzt(&ctx, &u("main")).is_err() && lies("src/a.rs") == modul);
+        app.umbenennen_jetzt(&ctx, &u("lesen")).unwrap();
+        assert!(lies("src/main.rs").contains("a::lesen()") && lies("src/a.rs").contains("fn lesen()"));
+        // der Check danach findet einen Fehler in einer der Dateien: beide kommen zurück
+        app.geprueft = app.files.iter().map(|f| (f.path.clone(), f.saved.clone())).collect();
+        app.problems = vec![Problem { path: "src/main.rs".into(), line: 0, end: 0, cols: 0..1, msg: String::new(), help: Vec::new(), is_error: true, fixes: Vec::new(), code: None }];
+        app.korrekturen_pruefen(&ctx);
+        assert_eq!((lies("src/main.rs"), lies("src/a.rs")), (haupt.to_owned(), modul.to_owned()));
+        // mit offenen Fehlern lehnt Syntax ab, weil es nichts prüfen könnte
+        assert!(app.umbenennen_jetzt(&ctx, &u("lesen")).is_err());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[cfg(not(neu))]
     #[test]
     fn umbenennen() {
         assert_eq!(rename_word("let Name = 5;\nprintln!(\"{}\", Name + Namen);", "Name", "name"), "let name = 5;\nprintln!(\"{}\", name + Namen);");

@@ -3,9 +3,9 @@
 //! darunter die betroffene Codezeile. So muss eine KI die Datei zum Reparieren nicht erst lesen.
 //!
 //!   syntax-check [ordner] [--fix] [--en] [--clippy]
-//!   syntax-check --erklaer datei:zeile   (oder datei:von-bis) erklärt Code auf Deutsch, ohne Doku zu lesen
+//!   syntax-check --erklaer datei:zeile   (oder datei:von-bis) erklärt Code, ohne Doku zu lesen; --explain geht auch
 //!   --fix      sichere Korrekturen von Rust selbst einsetzen, danach nur noch zeigen, was übrig ist
-//!   --en       Original-Meldungen auf Englisch statt Deutsch
+//!   --en       alles auf Englisch: Original-Meldungen und Erklärungen
 //!   --clippy   Clippy statt der eigenen Stil-Regeln (muss installiert sein, findet mehr)
 //!   --mcp      als MCP-Server laufen (für Claude Code, Codex …), Werkzeuge rust_check und rust_explain
 //!
@@ -26,6 +26,9 @@ mod neu;
 use backend::{Msg, Problem};
 use std::path::{Path, PathBuf};
 
+const HILFE: &str = "syntax-check [ordner] [--fix] [--en] [--clippy]\nKurze Fehlerliste eines Rust-Projekts, eine Zeile pro Problem.\n--fix setzt sichere Korrekturen selbst ein.\n\nsyntax-check --erklaer datei:zeile [--en]   oder   datei:von-bis\nErklärt, was der Code dort tut (--en: auf Englisch).\n\nsyntax-check --mcp   als MCP-Server für Claude Code oder Codex";
+const HILFE_EN: &str = "syntax-check [folder] [--fix] [--en] [--clippy]\nShort error list for a Rust project, one line per problem.\n--fix applies safe fixes by itself.\n\nsyntax-check --explain file:line --en   or   file:from-to\nExplains what the code does there (--en: in English).\n\nsyntax-check --mcp   as an MCP server for Claude Code or Codex";
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     #[cfg(mcp)]
@@ -33,16 +36,17 @@ fn main() {
         mcp::server();
         return;
     }
+    let english = args.iter().any(|a| a == "--en");
     if args.iter().any(|a| a == "-h" || a == "--help") {
-        println!("syntax-check [ordner] [--fix] [--en] [--clippy]\nKurze Fehlerliste eines Rust-Projekts, eine Zeile pro Problem.\n--fix setzt sichere Korrekturen selbst ein.\n\nsyntax-check --erklaer datei:zeile   oder   datei:von-bis\nErklärt, was der Code dort tut.\n\nsyntax-check --mcp   als MCP-Server für Claude Code oder Codex");
+        println!("{}", if english { HILFE_EN } else { HILFE });
         return;
     }
-    if let Some(i) = args.iter().position(|a| a == "--erklaer") {
-        let Some(ziel) = args.get(i + 1) else {
-            println!("--erklaer braucht datei:zeile, z. B. src/main.rs:12 oder src/main.rs:10-20");
+    if let Some(i) = args.iter().position(|a| a == "--erklaer" || a == "--explain") {
+        let Some(ziel) = args.get(i + 1).filter(|z| !z.starts_with("--")) else {
+            println!("{}", if english { "--explain needs file:line, e.g. src/main.rs:12 or src/main.rs:10-20" } else { "--erklaer braucht datei:zeile, z. B. src/main.rs:12 oder src/main.rs:10-20" });
             std::process::exit(2);
         };
-        match erklaeren(ziel, &analyse::Wissen::standard_ordner()) {
+        match erklaeren(ziel, &analyse::Wissen::standard_ordner(), english) {
             Ok(text) => print!("{text}"),
             Err(e) => {
                 println!("{e}");
@@ -51,7 +55,6 @@ fn main() {
         }
         return;
     }
-    let english = args.iter().any(|a| a == "--en");
     let use_clippy = args.iter().any(|a| a == "--clippy");
     let fix = args.iter().any(|a| a == "--fix");
     let root = args.iter().find(|a| !a.starts_with("--")).map_or_else(|| PathBuf::from("."), PathBuf::from);
@@ -135,9 +138,10 @@ fn main() {
 }
 
 /// "src/main.rs:12" oder "src/main.rs:10-20": jede Zeile mit ihren Hinweisen, bei mehreren Zeilen dazu ein Satz zum Block.
-fn erklaeren(ziel: &str, db: &Path) -> Result<String, String> {
-    let (datei, bereich) = ziel.rsplit_once(':').ok_or("Format: datei:zeile oder datei:von-bis")?;
-    let zahl = |s: &str| s.trim().parse::<usize>().ok().filter(|&n| n > 0).ok_or_else(|| format!("keine Zeilennummer: {s}"));
+fn erklaeren(ziel: &str, db: &Path, en: bool) -> Result<String, String> {
+    let t = |de: String, englisch: String| if en { englisch } else { de };
+    let (datei, bereich) = ziel.rsplit_once(':').ok_or_else(|| t("Format: datei:zeile oder datei:von-bis".into(), "Format: file:line or file:from-to".into()))?;
+    let zahl = |s: &str| s.trim().parse::<usize>().ok().filter(|&n| n > 0).ok_or_else(|| t(format!("keine Zeilennummer: {s}"), format!("not a line number: {s}")));
     let (von, bis) = match bereich.split_once('-') {
         Some((a, b)) => (zahl(a)?, zahl(b)?),
         None => (zahl(bereich)?, zahl(bereich)?),
@@ -145,26 +149,34 @@ fn erklaeren(ziel: &str, db: &Path) -> Result<String, String> {
     let text = std::fs::read_to_string(datei).map_err(|e| format!("{datei}: {e}"))?;
     let alle: Vec<&str> = text.lines().collect();
     if von > bis {
-        return Err(format!("Bereich rückwärts: {von}-{bis}, gemeint ist wohl {bis}-{von}"));
+        return Err(t(format!("Bereich rückwärts: {von}-{bis}, gemeint ist wohl {bis}-{von}"), format!("range is backwards: {von}-{bis}, did you mean {bis}-{von}")));
     }
     if bis > alle.len() {
-        return Err(format!("{datei} hat nur {} Zeilen", alle.len()));
+        return Err(t(format!("{datei} hat nur {} Zeilen", alle.len()), format!("{datei} has only {} lines", alle.len())));
     }
-    let w = analyse::Wissen::laden(db).map_err(|e| format!("Datenbank fehlt ({}): {e}", db.display()))?;
+    let mut w = analyse::Wissen::laden(db).map_err(|e| t(format!("Datenbank fehlt ({}): {e}", db.display()), format!("database missing ({}): {e}", db.display())))?;
+    w.englisch = en;
+    // Projekt der Datei: Typen aus den anderen Dateien zählen mit
+    let voll = std::path::absolute(datei).unwrap_or_default();
+    let root = voll.ancestors().skip(1).find(|d| d.join("Cargo.toml").is_file());
+    let rel = root.and_then(|r| voll.strip_prefix(r).ok()).map(|p| p.to_string_lossy().replace('\\', "/")).unwrap_or_default();
+    let ort = root.map(|r| (r, rel.as_str()));
     let zeilen = &alle[von - 1..bis];
     let mut out = String::new();
+    let mut hinweise = Vec::new();
     for (k, line) in zeilen.iter().enumerate() {
         if line.trim().chars().all(|c| "{}();".contains(c) || c.is_whitespace()) {
             continue; // leer oder nur Klammern: nichts zu erklären
         }
         out += &format!("{}:{}  {}\n", datei, von + k, line.trim());
-        for h in w.zeile_in(line, &text) {
+        for h in w.zeile_in(line, &text, ort) {
             out += &format!("    {}: {}\n", h.code, h.text);
+            hinweise.push(h);
         }
     }
     if zeilen.len() > 1 {
-        if let Some(satz) = w.block(zeilen) {
-            out += &format!("Zusammen: {satz}\n");
+        if let Some(satz) = w.block_aus(&hinweise) {
+            out += &format!("{}: {satz}\n", if en { "Together" } else { "Zusammen" });
         }
     }
     Ok(out)
@@ -204,7 +216,7 @@ fn fix_sure(root: &Path, problems: &[Problem], gesperrt: &std::collections::Hash
 const MAX_CODE: usize = 8;
 
 fn kompakt(problems: &[Problem], english: bool, code: impl Fn(&str, usize, usize) -> Option<Vec<String>>, erklaere: impl Fn(&str) -> Option<String>) -> String {
-    let tr = |s: &str| if english { s.to_owned() } else { analyse::deutsch(s).unwrap_or_else(|| s.to_owned()) };
+    let tr = |s: &str| if english { analyse::englisch(s) } else { analyse::deutsch(s).unwrap_or_else(|| s.to_owned()) };
     let mut lines: Vec<String> = Vec::new();
     let mut schon = std::collections::HashSet::new(); // gleiche Meldung nur einmal, ohne die Liste jedes Mal zu durchsuchen
     let (mut e, mut w) = (0, 0);
@@ -265,17 +277,19 @@ mod tests {
     fn erklaert_zeilen() {
         let dir = std::env::temp_dir().join("syntax-check-erklaer");
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("methoden.json"), r#"[{"id":"std::vec::Vec::push","typ":"Vec","name":"push","wirkung":"fügt ein Element hinten an","kategorie":"sammlung"}]"#).unwrap();
+        std::fs::write(dir.join("methoden.json"), r#"[{"id":"std::vec::Vec::push","typ":"Vec","name":"push","wirkung":"fügt ein Element hinten an","doku":"Appends an element.","kategorie":"hinzufuegen"}]"#).unwrap();
         std::fs::write(dir.join("syntax.json"), "[]").unwrap();
         let datei = dir.join("main.rs");
-        std::fs::write(&datei, "fn main() {\n    for x in 0..3 {\n        v.push(x);\n    }\n}\n").unwrap();
+        std::fs::write(&datei, "fn main(v: &mut Vec<u8>) {\n    for x in 0..3 {\n        v.push(x);\n    }\n}\n").unwrap();
         let d = datei.display();
-        let out = erklaeren(&format!("{d}:2-3"), &dir).unwrap();
+        let out = erklaeren(&format!("{d}:2-3"), &dir, false).unwrap();
         assert!(out.contains(":2  for x in 0..3 {\n    for: wiederholt den Block für jedes Element"), "{out}");
         assert!(out.contains(".push(): fügt ein Element hinten an"), "{out}");
-        assert!(erklaeren(&format!("{d}:9"), &dir).unwrap_err().contains("nur 5 Zeilen"));
-        assert!(erklaeren(&format!("{d}:x"), &dir).is_err());
-        assert!(erklaeren(&format!("{d}:3-2"), &dir).unwrap_err().contains("rückwärts"));
+        let out = erklaeren(&format!("{d}:2-3"), &dir, true).unwrap();
+        assert!(out.contains("for: repeats the block for every element") && out.contains("Appends an element.") && out.contains("Together: This block adds elements."), "{out}");
+        assert!(erklaeren(&format!("{d}:9"), &dir, false).unwrap_err().contains("nur 5 Zeilen"));
+        assert!(erklaeren(&format!("{d}:x"), &dir, false).is_err());
+        assert!(erklaeren(&format!("{d}:3-2"), &dir, false).unwrap_err().contains("rückwärts"));
     }
 
     fn p(line: usize, msg: &str, help: &[&str], is_error: bool) -> Problem {

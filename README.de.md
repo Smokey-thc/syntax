@@ -26,22 +26,25 @@ Der eingebaute Analysierer erklärt dir außerdem, was eine Zeile oder ein ganze
 **Fehler finden und beheben**
 - Fehler und Warnungen direkt in der Zeile, rot oder gelb hinterlegt, mit Lösungsvorschlag
 - Fehlermeldungen von Rust und Clippy ins Deutsche übersetzt, z. B. „Variable `Name` sollte klein_mit_unterstrich heißen“
-- 🔧 **Beheben** per Klick: Syntax setzt die Korrektur von Rust selbst ein, Umbenennungen gelten für die ganze Datei
+- 🔧 **Beheben** per Klick: Syntax setzt die Korrektur von Rust selbst ein, Umbenennungen gelten für das ganze Projekt
 - Fehler über mehrere Zeilen werden komplett markiert
 - Merkt sofort, wenn Dateien von außen geändert werden (z. B. von einer KI), lädt sie neu und prüft erneut
 
 **Code verstehen**
 - Graue Erklär-Hinweise hinter der aktuellen Zeile. Die landen nie in deiner Datei.
 - Block-Zusammenfassung in einem Satz: „Dieser Block liest Dateien, gibt etwas aus …“
-- Autovervollständigung aus der Datenbank: `.pu` → `.push()` mit Erklärung
+- Methoden-Erklärungen passend zum genauen Typ (`HashMap::insert` statt `Vec::insert`), auch wenn der Typ in einer anderen Datei steht. Steht der Typ nicht sicher fest, sagt Syntax das, statt zu raten
+- Autovervollständigung: `.pu` → `.push()` mit Erklärung. Bei sicherem Typ nur das, was es dort wirklich gibt, auch eigene Methoden und Felder
 - Compilerfehler mit Code (z. B. `E0382`) bekommen eine deutsche Erklärung dazu, im Editor und in `syntax-check`
 
 **Editor**
 - Neue Dateien werden automatisch `.rs`, direkt im Dateibaum benannt
-- `cargo check` oder Clippy beim Speichern, F5 startet das Programm
+- F2 benennt eine Variable, Funktion, ein Feld, einen Typ oder eine Methode in allen Dateien um. Ist eine Stelle nicht sicher, sagt Syntax warum und ändert nichts; findet der nächste Check neue Fehler, nimmt Syntax es zurück
+- `cargo check` oder Clippy beim Speichern, F5 startet das Programm, F6 die Tests (`cargo test`)
+- Beim Speichern formatieren wie `cargo fmt`, mit deiner `rustfmt.toml` (einschalten unter **Einstellungen › Analyse**)
 - Git: Änderungen ansehen, bereitstellen, committen, Push und Pull
 - 21 Farbschemas, eigene Code- und Oberflächen-Schrift, alle Tastenkürzel änderbar
-- Oberfläche auf Deutsch oder Englisch
+- Oberfläche und Erklärungen auf Deutsch oder Englisch
 
 ## Für KI-Assistenten: `syntax-check`
 
@@ -62,7 +65,7 @@ Für denselben Code gibt der Compiler roh 26 Zeilen aus, `syntax-check` nur das 
 syntax-check [ordner] [--fix] [--en] [--clippy]
 
 --fix      sichere Korrekturen selbst einsetzen, danach nur zeigen, was übrig ist
---en       Original-Meldungen auf Englisch
+--en       alles auf Englisch, auch die Erklärungen
 --clippy   zusätzlich Clippy nutzen (muss installiert sein)
 ```
 
@@ -135,44 +138,17 @@ Der Analysierer liest seine Datenbank (`methoden.json`, `syntax.json` und `index
 | `src/main.rs` | Oberfläche: Editor, Seitenleisten, Einstellungen, Themes |
 | `src/backend.rs` | Dateien, Terminal, `cargo check`, Git, Korrekturen, Ordner-Wächter |
 | `src/analyse.rs` | Analysierer: Zeilen erklären, Meldungen übersetzen, Vorschläge |
+| `src/englisch.rs` | Englische Fassung der Erklärungen |
+| `src/verstehen.rs`, `src/umbenennen.rs` | Code-Versteher: genaue Typen, Umbenennen über Dateien hinweg |
 | `src/neu.rs` | Neue Funktionen; ohne die Datei baut Syntax den alten Stand (`build.rs`) |
 | `src/bin/syntax-check.rs` | Die kurze Fehlerliste für Menschen und KI |
 | `website/` | Die Seite auf syntax-editor.app |
 
 ## Roadmap
 
-**Fertig**
-- [x] Editor mit Fehleranzeige in der Zeile und deutschen Meldungen
-- [x] Analysierer mit Wissens-Datenbank, Erklär-Hinweise, Block-Zusammenfassung
-- [x] Deutsche Erklärungen zu über 500 Fehlercodes aus dem Rust-Wissen-Vault
-- [x] `syntax-check` für KI-Assistenten, mit `--fix` und `--erklaer datei:zeile`
-- [x] Schlüsselwort-Erklärungen komplett auf Deutsch (`for`, `let`, `fn` …)
-- [x] Eigene Stil-Prüfung mit 480 Regeln zu 272 Lints, auch über mehrere Zeilen, mit den Gruppen Standard/Streng/Nursery/Einschränkungen wie bei Clippy, inklusive `rust-version`. Clippy ist nicht mehr nötig
-- [x] `--fix` repariert in mehreren Runden, der Code läuft danach unverändert weiter
-- [x] Beheben per Klick, Neuladen bei Änderungen, Autovervollständigung
-- [x] Einstellungen mit Farbschemas, Schriften, Tastenkürzeln, Sprache und GitHub
-- [x] Website auf [syntax-editor.app](https://syntax-editor.app), mit Kategorie-Tabs auf dem Handy
-- [x] Quellcode auf GitHub, Lizenz: nutzen ja, verkaufen nein
-- [x] Stil-Regeln mit Typwissen: Vorschläge wie `.iter().count()` → `.len()` nur, wo der Typ in der Datei passt
-- [x] Methoden-Erklärungen passend zum Typ (`HashMap::insert` statt `Vec::insert`)
-- [x] Erklärung beim Drüberfahren mit der Maus
-- [x] Vorschläge auch mit der Maus auswählen
-- [x] Klammern und Anführungszeichen schließen sich automatisch (`()`, `[]`, `{}`, `""`)
-- [x] Außerhalb gelöschte Dateien verschwinden aus Dateibaum und Tabs
-- [x] Beheben für `let x: i32 = "5"` und Tipp bei Methode als Funktion
-- [x] Eigener Code-Versteher (ohne Clippy und rust-analyzer): Regeln, die einen Typ brauchen, melden nur, wenn der Typ sicher feststeht
-- [x] Typ beim Drüberfahren mit der Maus, wenn er sicher feststeht, auch bei `match`/`if` als Wert und std-Funktionen wie `fs::read_to_string`
-- [x] Methoden-Texte passend zum sicheren Typ, auch bei Zahlen, `char` und `bool`
-
-**Als Nächstes**
-- [ ] `cargo fmt` beim Speichern und ein Test-Knopf für `cargo test`
-- [ ] Umbenennen über mehrere Dateien hinweg
-
-**Später**
 - [ ] Datenbank vom Server laden: `api.syntax-editor.app`
 - [ ] Plugin-Store auf `plugins.syntax-editor.app`
 - [ ] Unterstützung für **Python**, **JavaScript** und **C#**
-- [ ] Download und Updates über die Website
 - [ ] Impressum und Datenschutz für die Website
 
 ## Mitgemacht

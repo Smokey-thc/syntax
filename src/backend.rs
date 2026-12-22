@@ -15,6 +15,8 @@ pub enum Msg {
     Line(String),
     Done(Option<i32>),
     Check(Vec<Problem>, Vec<String>),
+    Loaded(Vec<(String, String, bool)>), // alle Dateien des Ordners, der gerade geöffnet wurde
+    Git(Option<Vec<(String, char, bool)>>), // Ergebnis von `git_status`
     Changed(Vec<(String, String, bool)>), // (Pfad, Text, crlf) von Dateien, die sich auf der Platte geändert haben
     #[cfg(neu)]
     Gone(Vec<String>), // Pfade von Dateien, die außerhalb gelöscht wurden
@@ -91,6 +93,39 @@ pub fn command(prog: &str) -> Command {
     c
 }
 
+/// Formatiert `text` mit rustfmt, wie `cargo fmt` es mit der Datei `pfad` täte. None: der Code hat Syntaxfehler.
+pub fn formatieren(pfad: &Path, text: &str) -> std::io::Result<Option<String>> {
+    let ordner = pfad.parent().filter(|p| p.is_dir()).unwrap_or(Path::new("."));
+    // Ordner der Datei: von dort aus sucht rustfmt die rustfmt.toml
+    let mut kind = command("rustfmt")
+        .args(["--edition", &edition(pfad), "--emit", "stdout"])
+        .current_dir(ordner)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()?;
+    // eigener Thread: bei großen Dateien warten sonst beide Seiten auf eine volle Leitung
+    let (mut rein, inhalt) = (kind.stdin.take(), text.to_owned());
+    let schreiben = std::thread::spawn(move || rein.as_mut().map(|r| r.write_all(inhalt.as_bytes())));
+    let out = kind.wait_with_output()?;
+    let _ = schreiben.join();
+    let neu = String::from_utf8(out.stdout).unwrap_or_default().replace("\r\n", "\n");
+    Ok((out.status.success() && neu.trim().is_empty() == text.trim().is_empty()).then_some(neu))
+}
+
+/// Rust-Edition der nächsten Cargo.toml über `pfad`; `edition.workspace = true` steht eine Cargo.toml weiter oben
+fn edition(pfad: &Path) -> String {
+    for toml in pfad.ancestors().skip(1).filter_map(|d| std::fs::read_to_string(d.join("Cargo.toml")).ok()) {
+        let zeile = toml.lines().map(|z| z.split('#').next().unwrap_or("").replace([' ', '\t'], "")).find(|z| z.starts_with("edition"));
+        match zeile.as_deref().and_then(|z| z.strip_prefix("edition=")) {
+            Some(e) => return e.trim_matches(['"', '\'']).to_owned(),
+            None if zeile.is_some() => {}
+            None => break,
+        }
+    }
+    "2015".to_owned() // ohne Angabe gilt bei cargo 2015
+}
+
 // ───────────────────────── Dateien ─────────────────────────
 
 const SKIP_DIRS: &[&str] = &[".git", "target", "node_modules"];
@@ -99,12 +134,51 @@ const MAX_FILES: usize = 10_000;
 /// Endung der Zwischendatei beim Speichern
 const TMP: &str = ".syntax-tmp";
 
+/// `f` für alle Teile auf mehreren Kernen, Ergebnisse in derselben Reihenfolge
+pub fn parallel<T: Sync, R: Send>(teile: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    // ein Kern bleibt frei, sonst ruckelt das Fenster
+    let kerne = std::thread::available_parallelism().map_or(4, |n| n.get()) - 1;
+    if kerne < 2 || teile.len() < 32 {
+        return teile.iter().map(f).collect();
+    }
+    let naechster = std::sync::atomic::AtomicUsize::new(0);
+    let mut out: Vec<(usize, R)> = std::thread::scope(|s| {
+        let laeufer: Vec<_> = (0..kerne)
+            .map(|_| {
+                s.spawn(|| {
+                    let mut meine = Vec::new();
+                    loop {
+                        let i = naechster.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        let Some(x) = teile.get(i) else { return meine };
+                        meine.push((i, f(x)));
+                    }
+                })
+            })
+            .collect();
+        laeufer.into_iter().flat_map(|l| l.join().unwrap_or_else(|e| std::panic::resume_unwind(e))).collect()
+    });
+    out.sort_by_key(|(i, _)| *i);
+    out.into_iter().map(|(_, r)| r).collect()
+}
+
+/// Lädt den Ordner und den Git-Stand im Hintergrund, das Fenster bleibt dabei bedienbar.
+pub fn laden_starten(root: PathBuf, tx: Sender<Msg>, wake: Wake) {
+    std::thread::spawn(move || {
+        let _ = tx.send(Msg::Loaded(load_folder(&root)));
+        wake();
+    });
+}
+
+pub fn git_starten(root: PathBuf, tx: Sender<Msg>, wake: Wake) {
+    std::thread::spawn(move || {
+        let _ = tx.send(Msg::Git(git_status(&root)));
+        wake();
+    });
+}
+
 /// Alle Textdateien unter `root`: (Pfad relativ mit '/', Inhalt mit '\n', hatte '\r\n').
 pub fn load_folder(root: &Path) -> Vec<(String, String, bool)> {
-    let mut out: Vec<_> = scan(root)
-        .into_iter()
-        .filter_map(|(path, _)| read_text(&path).map(|(text, crlf)| (rel_path(root, &path), text, crlf)))
-        .collect();
+    let mut out: Vec<_> = parallel(&scan(root), |(path, _)| read_text(path).map(|(text, crlf)| (rel_path(root, path), text, crlf))).into_iter().flatten().collect();
     out.sort_by(|a, b| a.0.cmp(&b.0));
     out
 }
@@ -446,11 +520,16 @@ fn doppelte_weg(problems: &mut Vec<Problem>) {
 
 /// Alle .rs-Dateien des Projekts: (Pfad relativ mit '/', Inhalt)
 pub(crate) fn rs_texte(root: &Path) -> Vec<(String, String)> {
-    scan(root)
-        .into_iter()
-        .filter(|(path, _)| path.extension().is_some_and(|e| e == "rs"))
-        .filter_map(|(path, _)| Some((path.strip_prefix(root).ok()?.to_string_lossy().replace('\\', "/"), read_text(&path)?.0)))
-        .collect()
+    rs_lesen(&rs_liste(root))
+}
+
+/// Alle .rs-Dateien des Projekts: (Pfad relativ mit '/', voller Pfad, Änderungszeit)
+pub(crate) fn rs_liste(root: &Path) -> Vec<(String, PathBuf, std::time::SystemTime)> {
+    scan(root).into_iter().filter(|(path, _)| path.extension().is_some_and(|e| e == "rs")).map(|(path, zeit)| (rel_path(root, &path), path, zeit)).collect()
+}
+
+pub(crate) fn rs_lesen(liste: &[(String, PathBuf, std::time::SystemTime)]) -> Vec<(String, String)> {
+    parallel(liste, |(rel, path, _)| Some((rel.clone(), read_text(path)?.0))).into_iter().flatten().collect()
 }
 
 fn own_style(root: &Path) -> Vec<Problem> {
@@ -462,7 +541,7 @@ fn own_style(root: &Path) -> Vec<Problem> {
     }
     let texte = rs_texte(root);
     #[allow(unused_mut)]
-    let mut out: Vec<Problem> = texte.iter().flat_map(|(rel, text)| crate::analyse::stil_mit(rel, text, &lints)).collect();
+    let mut out: Vec<Problem> = parallel(&texte, |(rel, text)| crate::analyse::stil_mit(rel, text, &lints)).into_iter().flatten().collect();
     #[cfg(neu)]
     crate::neu::projekt(&mut out, &texte);
     out
@@ -572,6 +651,21 @@ pub fn has_clippy() -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn formatieren_wie_cargo_fmt() {
+        let dir = std::env::temp_dir().join("syntax_test_fmt");
+        std::fs::create_dir_all(dir.join("a/src")).unwrap();
+        std::fs::write(dir.join("Cargo.toml"), "[workspace]\n[workspace.package]\nedition = \"2024\"\n").unwrap();
+        std::fs::write(dir.join("a/Cargo.toml"), "[package]\nedition.workspace = true\n").unwrap();
+        let pfad = dir.join("a/src/main.rs");
+        assert_eq!(edition(&pfad), "2024");
+        std::fs::write(dir.join("a/Cargo.toml"), "[package]\nedition = \"2021\" # x\n").unwrap();
+        assert_eq!(edition(&pfad), "2021");
+        assert_eq!(formatieren(&pfad, "async  fn a( ){b();}").unwrap().as_deref(), Some("async fn a() {\n    b();\n}\n"));
+        assert_eq!(formatieren(&pfad, "fn a( {").unwrap(), None, "kaputter Code bleibt");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
     #[test]
     fn doppelte_meldungen_einmal() {
         let p = |line: usize, msg: &str| Problem { path: "src/main.rs".into(), line, end: line, cols: 4..9, msg: msg.into(), help: Vec::new(), is_error: true, fixes: Vec::new(), code: None };

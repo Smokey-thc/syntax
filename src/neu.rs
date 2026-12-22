@@ -82,7 +82,7 @@ pub fn stil(path: &str, zeilen: &[(&str, String, bool)], lints: &Lints, out: &mu
 /// Regeln, die nur bei einem bestimmten Typ stimmen. `stil` meldet Kandidaten, `projekt()` behält nur die mit sicherem Typ.
 /// Spalten: Lint (wie bei Clippy), Gruppe ('s' Standard, 'p' streng), Muster (`@` = Ausdruck), Meldung, deutsch, Ersatz.
 #[rustfmt::skip]
-const TYP_REGELN: [(&str, char, &str, &str, &str, &str); 7] = [
+pub(crate) const TYP_REGELN: [(&str, char, &str, &str, &str, &str); 7] = [
     ("clone_on_copy", 's', r"\b@\.clone\(\)", "using `clone` on a type which implements the `Copy` trait", "`.clone()` ist bei Copy-Typen (Zahlen, bool, char) unnötig: einfach den Wert nehmen, bei einer Referenz `*x`", ""),
     // vor `unnecessary_cast`: `x.abs() as u32` passt auf beide, an derselben Stelle bleibt nur die erste
     ("cast_abs_to_unsigned", 's', r"\b@\.abs\(\) as (u8|u16|u32|u64|u128|usize)\b", "casting the result of `abs()` to an unsigned type", "`.unsigned_abs()` nehmen: `.abs()` läuft beim kleinsten Wert über", "$1.unsigned_abs() as $2"),
@@ -160,8 +160,9 @@ fn ist(t: Option<verstehen::Typ>, koepfe: &[&str]) -> bool {
 /// `texte`: (Pfad, Inhalt) aller .rs-Dateien.
 pub fn projekt(out: &mut Vec<Problem>, texte: &[(String, String)]) {
     let pj = verstehen::Projekt::neu(texte);
+    let nach_pfad: std::collections::HashMap<&str, &str> = texte.iter().map(|(p, t)| (p.as_str(), t.as_str())).collect();
     out.retain_mut(|p| {
-        let Some((_, text)) = texte.iter().find(|(pfad, _)| *pfad == p.path) else { return true };
+        let Some(&text) = nach_pfad.get(p.path.as_str()) else { return true };
         let Some(zeile) = text.lines().nth(p.line) else { return true };
         let start: usize = text.split_inclusive('\n').take(p.line).map(str::len).sum();
         let byte = |zeichen: usize| zeile.char_indices().nth(zeichen).map_or(zeile.len(), |(b, _)| b);
@@ -328,46 +329,304 @@ fn genug_stellen(zahl: &str, msg: &str) -> bool {
     stellen >= mindestens
 }
 
-/// Erklärt eine Zeile wie `Wissen::zeile`, nimmt bei Methoden aber den Typ, den der Code-Versteher sicher kennt:
-/// `zahlen.insert(…)` mit `zahlen: HashMap<…>` ist `HashMap::insert`, nicht `Vec::insert`.
-/// Steht der Typ nicht sicher fest und gibt es die Methode bei mehreren Typen, wird nicht geraten.
+/// Projektordner und Pfad der Datei darin
+pub type Ort<'a> = Option<(&'a std::path::Path, &'a str)>;
+
+/// Weckt das Fenster, wenn das Projekt fertig gelesen ist. Nicht gesetzt (syntax-check, Tests): dann wird gewartet.
+pub static WECKER: std::sync::OnceLock<crate::backend::Wake> = std::sync::OnceLock::new();
+
+type Liste = Vec<(String, std::path::PathBuf, std::time::SystemTime)>;
+
+/// Was der Hintergrund auf der Platte gefunden hat
+enum Fund {
+    Gleich,
+    /// einzelne Dateien mit neuem Inhalt
+    Einzeln(Liste, Vec<(String, String)>),
+    Neu(Liste, Box<verstehen::Projekt>),
+}
+
+fn nachsehen(root: &std::path::Path, alt: Option<Liste>) -> Fund {
+    let liste = crate::backend::rs_liste(root);
+    if let Some(alt) = alt.filter(|a| a.len() == liste.len() && a.iter().zip(&liste).all(|(x, y)| x.0 == y.0)) {
+        let anders: Liste = alt.iter().zip(&liste).filter(|(x, y)| x.2 != y.2).map(|(_, y)| y.clone()).collect();
+        if anders.is_empty() {
+            return Fund::Gleich;
+        }
+        if anders.len() <= 20 {
+            let texte = crate::backend::rs_lesen(&anders);
+            return Fund::Einzeln(liste, texte);
+        }
+    }
+    let projekt = verstehen::Projekt::neu(&crate::backend::rs_lesen(&liste));
+    Fund::Neu(liste, Box::new(projekt))
+}
+
+#[derive(Default)]
+struct Stand {
+    root: std::path::PathBuf,
+    /// die offene Datei: steht im Projekt mit ihrem ungespeicherten Inhalt
+    offen: String,
+    projekt: Option<Box<verstehen::Projekt>>,
+    liste: Option<Liste>,
+    lauf: Option<std::sync::mpsc::Receiver<Fund>>,
+    nachgesehen: Option<std::time::Instant>,
+}
+
+impl Stand {
+    /// Liest das Projekt im Hintergrund und übernimmt, was fertig ist.
+    fn aktualisieren(&mut self) {
+        let mut warten = std::time::Duration::ZERO;
+        if self.lauf.is_none() && self.nachgesehen.is_none_or(|n| n.elapsed().as_secs() >= 2) {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let (root, alt) = (self.root.clone(), self.liste.clone());
+            std::thread::spawn(move || {
+                let _ = tx.send(nachsehen(&root, alt));
+                if let Some(w) = WECKER.get() {
+                    w();
+                }
+            });
+            self.lauf = Some(rx);
+            if self.projekt.is_none() {
+                warten = std::time::Duration::from_millis(50); // kleine Projekte sind so schnell da, dass nichts flackert
+            }
+        }
+        let Some(rx) = &self.lauf else { return };
+        let fund = if WECKER.get().is_none() { rx.recv().ok() } else { rx.recv_timeout(warten).ok() };
+        let Some(fund) = fund else {
+            if matches!(rx.try_recv(), Err(std::sync::mpsc::TryRecvError::Disconnected)) {
+                self.lauf = None;
+                self.nachgesehen = Some(std::time::Instant::now());
+            }
+            return;
+        };
+        self.lauf = None;
+        self.nachgesehen = Some(std::time::Instant::now());
+        match fund {
+            Fund::Gleich => {}
+            Fund::Einzeln(liste, texte) => {
+                self.liste = Some(liste);
+                if let Some(p) = &mut self.projekt {
+                    for (pfad, text) in texte.iter().filter(|(p, _)| *p != self.offen) {
+                        p.ersetzen(pfad, text);
+                    }
+                }
+            }
+            Fund::Neu(liste, projekt) => {
+                self.liste = Some(liste);
+                self.offen.clear();
+                wegwerfen(self.projekt.replace(projekt));
+            }
+        }
+    }
+}
+
+/// Ein großes Projekt freizugeben dauert auch: nicht im Fenster
+fn wegwerfen(p: Option<Box<verstehen::Projekt>>) {
+    if p.is_some() {
+        std::thread::spawn(move || drop(p));
+    }
+}
+
+/// Das verstandene Projekt zur offenen Datei: `datei` ist ihr ungespeicherter Stand, die anderen kommen von der Platte.
+/// Ohne `ort` zählt nur die Datei selbst. None: das Projekt wird noch gelesen, dann lieber nichts sagen.
+fn mit_projekt<R>(ort: Ort, datei: &str, tu: impl FnOnce(&verstehen::Projekt, &str) -> R) -> Option<R> {
+    thread_local! {
+        static STAND: std::cell::RefCell<Stand> = std::cell::RefCell::default();
+    }
+    let (root, pfad) = ort.unwrap_or((std::path::Path::new(""), ""));
+    STAND.with_borrow_mut(|s| {
+        if s.root != root {
+            wegwerfen(s.projekt.take());
+            *s = Stand { root: root.to_owned(), ..Stand::default() };
+        }
+        if ort.is_some() {
+            s.aktualisieren();
+        } else if s.projekt.is_none() {
+            s.projekt = Some(Box::default());
+        }
+        let p = s.projekt.as_mut()?;
+        if s.offen != pfad {
+            // die vorige Datei zählt wieder so, wie sie auf der Platte steht
+            if !s.offen.is_empty() {
+                let text = crate::backend::read_text(&root.join(&s.offen)).map_or_else(String::new, |t| t.0);
+                p.ersetzen(&s.offen, &text);
+            }
+            s.offen = pfad.to_owned();
+        }
+        p.ersetzen(pfad, datei);
+        Some(tu(p, pfad))
+    })
+}
+
+/// Erklärt eine Zeile wie `Wissen::zeile`, sagt aber nur, was sicher ist:
+/// - Methoden nach dem Typ, den der Code-Versteher kennt: `zahlen.insert(…)` mit `zahlen: HashMap<…>` ist `HashMap::insert`.
+///   Ohne sicheren Typ steht dabei, bei welchem Typ der Text gilt.
+/// - Texte zu Crates und std nur, wenn der Name wirklich von dort kommt: ein eigenes `enum Event` ist kein Discord-Ereignis.
+///
 /// `line` muss ein Stück von `datei` sein, sonst ist die Stelle unbekannt.
-pub fn zeile(w: &crate::analyse::Wissen, line: &str, datei: &str) -> Vec<crate::analyse::Hinweis> {
+pub fn zeile(w: &crate::analyse::Wissen, line: &str, datei: &str, ort: Ort) -> Vec<crate::analyse::Hinweis> {
     let mut hs = w.zeile(line);
-    if !hs.iter().any(|h| h.code.starts_with('.')) {
+    if !hs.iter().any(|h| h.code.starts_with('.') || h.code.contains("::") || w.crate_herkunft(h).is_some()) {
         return hs;
     }
-    // shortcut: nur die zuletzt gefragte Datei gemerkt (Zeiger + Länge), reicht, weil die GUI pro Bild dieselbe Datei fragt
-    static MERK: LazyLock<std::sync::Mutex<Option<(usize, usize, verstehen::Projekt)>>> = LazyLock::new(|| std::sync::Mutex::new(None));
-    let mut merk = MERK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    let schluessel = (datei.as_ptr() as usize, datei.len());
-    if merk.as_ref().map(|m| (m.0, m.1)) != Some(schluessel) {
-        *merk = Some((schluessel.0, schluessel.1, verstehen::Projekt::neu(&[(String::new(), datei.to_owned())])));
-    }
-    let pj = &merk.as_ref().unwrap().2;
+    let en = w.englisch;
     let versatz = (line.as_ptr() as usize).checked_sub(datei.as_ptr() as usize).filter(|&v| v + line.len() <= datei.len());
-    for h in &mut hs {
-        let Some(name) = h.code.strip_prefix('.').and_then(|c| c.strip_suffix("()")) else { continue };
-        let typ = versatz.zip(line.find(&format!(".{name}("))).and_then(|(v, pos)| pj.typ_vor("", v + pos)).filter(verstehen::Typ::aus_std);
-        let treffer = typ.as_ref().and_then(|t| kandidaten(&t.text).into_iter().find_map(|k| w.methode_von(name, &k).map(|(a, b)| (k, a, b))));
-        if let Some((k, wirkung, kat)) = treffer {
-            // die Atomic-Texte in der Datenbank kommen von AtomicBool
-            h.text = if k == "Atomic" { wirkung.replace("das bool", "den Atomic-Wert").replace("dem bool", "dem Atomic-Wert") } else { wirkung.to_owned() };
-            h.kategorie = kat.to_owned();
-            continue;
-        }
-        let typen = w.methoden_typen(name);
-        if typen.len() > 1 {
-            let liste = typen.iter().take(3).copied().collect::<Vec<_>>().join(", ");
-            let mehr = if typen.len() > 3 { ", …" } else { "" };
-            h.text = format!("gibt es bei mehreren Typen ({liste}{mehr}), welcher hier gemeint ist, steht nicht sicher fest");
-        }
+    let fertig = mit_projekt(ort, datei, |pj, pfad| {
+        hs.retain_mut(|h| {
+            if let Some(name) = h.code.strip_prefix('.').and_then(|c| c.strip_suffix("()")).map(str::to_owned) {
+                methode_erklaeren(w, pj, pfad, h, &name, versatz.zip(line.find(&format!(".{name}"))).map(|(v, p)| v + p));
+                return true;
+            }
+            let herkunft = w.crate_herkunft(h);
+            let schluessel = h.code.trim_end_matches('!').to_owned();
+            if let Some(attr) = schluessel.strip_prefix("#[") {
+                // `#[tokio::main]` nennt die Crate selbst; sonst muss der Name importiert sein
+                let name = attr.trim_end_matches([']', ')']).trim_start_matches("derive(");
+                let erst = line.split(|z: char| !z.is_alphanumeric() && z != '_' && z != ':').find(|t| t.rsplit("::").next() == Some(name)).unwrap_or(name).split("::").next().unwrap_or(name).to_owned();
+                return herkunft.is_none_or(|c| c.contains(&erst.as_str()) || pj.aus_crate(pfad, &erst, c));
+            }
+            if herkunft.is_none() && !schluessel.contains("::") {
+                return true;
+            }
+            // so weit nach links, wie der Pfad geschrieben ist: `tokio::time::sleep` statt `time::sleep`
+            let voll = line.split(|z: char| !z.is_alphanumeric() && z != '_' && z != ':').map(|t| t.trim_matches(':')).find(|t| {
+                *t == schluessel || t.ends_with(&format!("::{schluessel}")) || (h.code.ends_with('!') && schluessel.ends_with(&format!("::{t}")) && !t.is_empty()) || t.starts_with(&format!("{schluessel}::"))
+            });
+            let Some(voll) = voll else { return herkunft.is_none() };
+            let erst = voll.split("::").next().unwrap_or(voll);
+            let stimmt = match herkunft {
+                Some(c) => c.contains(&erst) && !pj.nicht_std(pfad, erst) || pj.aus_crate(pfad, erst, c),
+                None => !pj.nicht_std(pfad, erst),
+            };
+            if stimmt {
+                return true;
+            }
+            let Some((von, f)) = schluessel.rsplit_once("::").filter(|_| !h.code.ends_with('!')) else { return false };
+            h.text = match (f, en) {
+                ("new", false) => format!("erstellt ein neues `{von}`"),
+                ("new", true) => format!("creates a new `{von}`"),
+                (_, false) => format!("ruft `{f}` aus `{von}` auf"),
+                (_, true) => format!("calls `{f}` from `{von}`"),
+            };
+            h.kategorie = "sonstiges".into();
+            true
+        });
+    });
+    if fertig.is_some() { hs } else { Vec::new() }
+}
+
+/// Text für `.name()`; `punkt`: Byte des Punkts in der Datei
+fn methode_erklaeren(w: &crate::analyse::Wissen, pj: &verstehen::Projekt, pfad: &str, h: &mut crate::analyse::Hinweis, name: &str, punkt: Option<usize>) {
+    let en = w.englisch;
+    let typ = punkt.and_then(|p| pj.typ_vor(pfad, p));
+    let std_typ = typ.as_ref().filter(|t| t.aus_std());
+    let treffer = std_typ.and_then(|t| kandidaten(&t.text).into_iter().find_map(|k| w.methode_von(name, &k).map(|(a, b)| (k, a, b))));
+    if let Some((k, wirkung, kat)) = treffer {
+        // die Atomic-Texte in der Datenbank kommen von AtomicBool
+        h.text = if k == "Atomic" {
+            wirkung.replace("das bool", "den Atomic-Wert").replace("dem bool", "dem Atomic-Wert").replace("AtomicBool", "atomic").replace("bool", "value")
+        } else {
+            wirkung.to_owned()
+        };
+        h.kategorie = kat.to_owned();
+        return;
     }
-    hs
+    let nur_aufruf = |h: &mut crate::analyse::Hinweis| {
+        h.text = if en { format!("calls the method `{name}`") } else { format!("ruft die Methode `{name}` auf") };
+        h.kategorie = "sonstiges".into();
+    };
+    if let Some(t) = typ.as_ref().filter(|t| pj.hat_methode(t, name)) {
+        let von = t.anzeige().unwrap_or_default();
+        h.text = if en { format!("calls the method `{name}` of `{von}`") } else { format!("ruft die Methode `{name}` von `{von}` auf") };
+        h.kategorie = "sonstiges".into();
+        return;
+    }
+    if let Some(crates) = w.crate_herkunft(h) {
+        // shortcut: bei fremden Crates kennt Syntax die Typen nicht; sicher genug ist es nur, wenn die Datei die Crate nutzt,
+        // keine andere HTTP-Crate dabei ist und niemand im Projekt eine Methode so nennt
+        const ANDERE: [&str; 9] = ["axum", "actix_web", "hyper", "http", "ureq", "rocket", "warp", "eyre", "color_eyre"];
+        let da = crates.iter().any(|c| pj.nutzt_crate(pfad, c)) && !ANDERE.iter().any(|c| pj.nutzt_crate(pfad, c)) && !pj.hat_fn(name);
+        if !da || typ.is_some() {
+            nur_aufruf(h);
+        }
+        return;
+    }
+    let typen = w.methoden_typen(name);
+    // eigener Typ, oder ein eigener könnte gemeint sein: der Text aus der Datenbank gehört nicht sicher hierher
+    if typen.is_empty() || typ.as_ref().is_some_and(|t| !t.aus_std()) || pj.hat_fn(name) {
+        nur_aufruf(h);
+        return;
+    }
+    h.kategorie = "sonstiges".into();
+    if let [t] = typen[..] {
+        let text = w.methode_von(name, t).map_or("", |m| m.0);
+        h.text = if en { format!("on `{t}`: {text}") } else { format!("bei `{t}`: {text}") };
+        return;
+    }
+    h.text = mehrere_typen(&typen, en);
+}
+
+fn mehrere_typen(typen: &[&str], en: bool) -> String {
+    let liste = typen.iter().take(3).copied().collect::<Vec<_>>().join(", ");
+    let mehr = if typen.len() > 3 { ", …" } else { "" };
+    if en {
+        format!("exists on several types ({liste}{mehr}), which one is meant here is not certain")
+    } else {
+        format!("gibt es bei mehreren Typen ({liste}{mehr}), welcher hier gemeint ist, steht nicht sicher fest")
+    }
+}
+
+/// Vorschläge nach `wert.`: steht der Typ sicher fest, nur was es dort wirklich gibt (bei eigenen Typen auch Felder).
+/// `punkt`: Byte des Punkts. Gibt (Name, Text, ist Methode) zurück.
+pub fn vorschlaege(w: &crate::analyse::Wissen, datei: &str, ort: Ort, punkt: usize, prefix: &str, max: usize) -> Vec<(String, String, bool)> {
+    let en = w.englisch;
+    mit_projekt(ort, datei, |pj, pfad| {
+        let mut out: Vec<(String, String, bool)> = Vec::new();
+        if let Some(typ) = pj.typ_vor(pfad, punkt) {
+            for t in typ.mit_deref() {
+                let von = t.anzeige().unwrap_or_default();
+                for (n, methode) in pj.eigene_namen(t).into_iter().filter(|(n, _)| n.starts_with(prefix)) {
+                    let text = match (methode, en) {
+                        (true, false) => format!("Methode von `{von}`"),
+                        (true, true) => format!("method of `{von}`"),
+                        (false, false) => format!("Feld von `{von}`"),
+                        (false, true) => format!("field of `{von}`"),
+                    };
+                    out.push((n, text, methode));
+                }
+            }
+            if typ.aus_std() {
+                let mut typen = kandidaten(&typ.text);
+                if typ.kopf == "Iterator" {
+                    typen = vec!["Iterator".into()];
+                }
+                out.extend(w.methoden_mit(prefix, &typen).into_iter().map(|(n, t)| (n.to_owned(), t.to_owned(), true)));
+            }
+        }
+        if out.is_empty() {
+            out = w
+                .vorschlaege(prefix, max)
+                .into_iter()
+                .map(|(n, text)| {
+                    let typen = w.methoden_typen(n);
+                    let text = match typen[..] {
+                        [t] => format!("{} `{t}`: {text}", if en { "on" } else { "bei" }),
+                        [] => text.to_owned(),
+                        _ => mehrere_typen(&typen, en),
+                    };
+                    (n.to_owned(), text, true)
+                })
+                .collect();
+        }
+        out.retain(|(n, _, _)| n != prefix);
+        out.truncate(max);
+        out
+    })
+    .unwrap_or_default()
 }
 
 /// Erklärung zum Wort unter der Maus: (Zeile ab 0, Text). `zeichen` zählt in Zeichen ab Dateianfang.
-pub fn wort_erklaerung(w: &crate::analyse::Wissen, datei: &str, zeichen: usize) -> Option<(usize, String)> {
+pub fn wort_erklaerung(w: &crate::analyse::Wissen, datei: &str, ort: Ort, zeichen: usize) -> Option<(usize, String)> {
     let byte = datei.char_indices().nth(zeichen).map_or(datei.len(), |(b, _)| b);
     let ist_wort = |z: char| z.is_alphanumeric() || z == '_';
     let anfang = datei[..byte].rfind(|z: char| !ist_wort(z)).map_or(0, |i| i + datei[i..].chars().next().map_or(1, char::len_utf8));
@@ -386,84 +645,37 @@ pub fn wort_erklaerung(w: &crate::analyse::Wissen, datei: &str, zeichen: usize) 
         }
         code == wort || code == format!("{wort}!") || code.ends_with(&format!("::{wort}")) || code.split_whitespace().last() == Some(wort)
     };
-    let h = w.zeile_in(zeile_text, datei).into_iter().find(|h| passt(&h.code))?;
+    let h = w.zeile_in(zeile_text, datei, ort).into_iter().find(|h| passt(&h.code))?;
     Some((zeile_nr, format!("{}: {}", h.code, h.text)))
 }
 
-/// Ersetzt den Namen `alt` im Code durch `neu`. Kommentare und Strings bleiben, außer `{alt}` in Makros
-/// wie `println!("{alt}")`: das ist die Variable selbst.
-pub fn umbenennen(text: &str, alt: &str, neu: &str) -> String {
-    let platzhalter = Regex::new(&format!(r"\{{\{{|\{{{0}([:}}])|(\{{\w*:[^{{}}]*?)\b{0}\$", regex::escape(alt))).unwrap();
-    let toks = verstehen::lexen(text);
-    let mut out = String::with_capacity(text.len());
-    let mut at = 0;
-    let mut klammern: Vec<bool> = Vec::new(); // offene Klammern: gehört sie zu einem Makro?
-    for (i, t) in toks.iter().enumerate() {
-        let wort = &text[t.von..t.bis];
-        let ersatz = match t.art {
-            verstehen::Art::Wort if wort == alt => neu.to_owned(),
-            verstehen::Art::Text if klammern.last() == Some(&true) => {
-                let mut s = wort.to_owned();
-                // `{:a$.a$}` hat zwei Treffer in einem Platzhalter, darum bis sich nichts mehr ändert
-                loop {
-                    let n = platzhalter.replace_all(&s, |c: &regex::Captures| match (c.get(1), c.get(2)) {
-                        (Some(ende), _) => format!("{{{neu}{}", ende.as_str()),
-                        (_, Some(davor)) => format!("{}{neu}$", davor.as_str()),
-                        _ => c[0].to_owned(),
-                    });
-                    if alt == neu || n == s {
-                        break s;
-                    }
-                    s = n.into_owned();
-                }
-            }
-            _ => {
-                match wort {
-                    "(" | "[" | "{" => klammern.push(i > 1 && &text[toks[i - 1].von..toks[i - 1].bis] == "!" && toks[i - 2].art == verstehen::Art::Wort),
-                    ")" | "]" | "}" => {
-                        klammern.pop();
-                    }
-                    _ => {}
-                }
-                continue;
-            }
-        };
-        out.push_str(&text[at..t.von]);
-        out.push_str(&ersatz);
-        at = t.bis;
-    }
-    out + &text[at..]
+/// Benennt den Namen bei `byte` in `pfad` überall im Projekt um, siehe umbenennen.rs
+pub fn umbenennen(w: Option<&crate::analyse::Wissen>, texte: &[(String, String)], pfad: &str, byte: usize, neu: &str) -> Result<verstehen::Plan, &'static str> {
+    // ohne Datenbank: jeder Name könnte auch aus std sein
+    verstehen::Projekt::neu(texte).umbenennen(pfad, byte, neu, |n| w.is_none_or(|w| !w.methoden_typen(n).is_empty()))
+}
+
+/// Wort beim Zeichen `c`
+pub fn wort_bei(text: &str, c: usize) -> Option<(usize, String)> {
+    let byte = text.char_indices().nth(c).map_or(text.len(), |(b, _)| b);
+    let t = verstehen::lexen(text).into_iter().find(|t| t.art == verstehen::Art::Wort && t.von <= byte && byte <= t.bis)?;
+    Some((t.von, text[t.von..t.bis].to_owned()))
 }
 
 /// Typ unter der Maus (Zeichen `zeichen` in `datei`), so sicher wie die Regeln: sonst None.
-/// Die anderen Dateien kommen von der Platte; neu gelesen wird, wenn sich die offene Datei ändert.
 pub fn typ_hover(root: &std::path::Path, pfad: &str, datei: &str, zeichen: usize) -> Option<String> {
-    use std::hash::{Hash, Hasher};
-    thread_local! {
-        static CACHE: std::cell::RefCell<Option<(u64, verstehen::Projekt)>> = const { std::cell::RefCell::new(None) };
-    }
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    (root, pfad, datei).hash(&mut h);
-    let schluessel = h.finish();
     let byte = datei.char_indices().nth(zeichen).map_or(datei.len(), |(b, _)| b);
-    CACHE.with_borrow_mut(|c| {
-        if c.as_ref().is_none_or(|(k, _)| *k != schluessel) {
-            let mut texte: Vec<(String, String)> = crate::backend::rs_texte(root).into_iter().filter(|(p, _)| p != pfad).collect();
-            texte.push((pfad.to_owned(), datei.to_owned())); // ungespeicherter Stand der offenen Datei
-            *c = Some((schluessel, verstehen::Projekt::neu(&texte)));
-        }
-        c.as_ref()?.1.typ_am_wort(pfad, byte)?.anzeige()
-    })
+    mit_projekt(Some((root, pfad)), datei, |pj, pfad| pj.typ_am_wort(pfad, byte)?.anzeige()).flatten()
 }
 
 /// Vorschlag einsetzen: das angefangene Wort vor dem Cursor (Zeichen `c`) wird zu `name()`.
-/// Gibt den neuen Cursor in Zeichen zurück: in den Klammern.
-pub fn vorschlag_einsetzen(text: &mut String, c: usize, name: &str) -> usize {
+/// Gibt den neuen Cursor in Zeichen zurück: in den Klammern. Felder (`methode` = false) bekommen keine.
+pub fn vorschlag_einsetzen(text: &mut String, c: usize, name: &str, methode: bool) -> usize {
     let b = text.char_indices().nth(c).map_or(text.len(), |(i, _)| i);
     let s = text[..b].char_indices().rev().take_while(|(_, z)| z.is_alphanumeric() || *z == '_').last().map_or(b, |(i, _)| i);
     let anfang = text[..s].chars().count();
-    text.replace_range(s..b, &format!("{name}()"));
-    anfang + name.chars().count() + 1
+    text.replace_range(s..b, &if methode { format!("{name}()") } else { name.to_owned() });
+    anfang + name.chars().count() + usize::from(methode)
 }
 
 /// Klammern und Anführungszeichen automatisch schließen. `von..bis` ist die Auswahl in Zeichen.
@@ -742,27 +954,27 @@ mod tests {
     fn erklaerung_unter_der_maus() {
         let w = crate::analyse::tests::test_wissen();
         let datei = "fn main() {\n    let mut v = Vec::new();\n    v.push(1);\n}\n";
-        let bei = |wort: &str| wort_erklaerung(&w, datei, datei[..datei.find(wort).unwrap()].chars().count() + 1);
+        let bei = |wort: &str| wort_erklaerung(&w, datei, None, datei[..datei.find(wort).unwrap()].chars().count() + 1);
         assert_eq!(bei("push").map(|(n, t)| (n, t.starts_with(".push(): "))), Some((2, true)));
         assert_eq!(bei("main"), Some((0, "fn main: definiert die Funktion `main`".to_owned())));
         assert!(bei("1);").is_none(), "Zahlen erklärt man nicht");
         // Typ unbekannt, `push` gibt es bei Vec und BinaryHeap: nicht raten
         let datei = "fn main() {\n    let mut v = hole();\n    v.push(1);\n}\n";
-        let (_, text) = wort_erklaerung(&w, datei, datei[..datei.find("push").unwrap()].chars().count() + 1).unwrap();
+        let (_, text) = wort_erklaerung(&w, datei, None, datei[..datei.find("push").unwrap()].chars().count() + 1).unwrap();
         assert!(text.contains("nicht sicher") && text.contains("Vec") && text.contains("BinaryHeap"), "{text}");
         // sicher ein BinaryHeap: dessen Text
         let datei = "use std::collections::BinaryHeap;\nfn main(h: &mut BinaryHeap<u8>) {\n    h.push(1);\n}\n";
-        let (_, text) = wort_erklaerung(&w, datei, datei[..datei.find("push").unwrap()].chars().count() + 1).unwrap();
+        let (_, text) = wort_erklaerung(&w, datei, None, datei[..datei.find("push").unwrap()].chars().count() + 1).unwrap();
         assert_eq!(text, ".push(): fügt Element hinzu");
     }
 
     #[test]
     fn vorschlag_mit_der_maus() {
         let mut t = "v.pu\nweiter".to_owned();
-        assert_eq!(vorschlag_einsetzen(&mut t, 4, "push_str"), 11);
+        assert_eq!(vorschlag_einsetzen(&mut t, 4, "push_str", true), 11);
         assert_eq!(t, "v.push_str()\nweiter");
         let mut t = "größe.le".to_owned();
-        assert_eq!(vorschlag_einsetzen(&mut t, 8, "len"), 10);
+        assert_eq!(vorschlag_einsetzen(&mut t, 8, "len", true), 10);
         assert_eq!(t, "größe.len()");
     }
 
@@ -801,17 +1013,6 @@ mod tests {
         // unsichere Zahl oder Zahl nur als Element: kein Zahlen-Text
         assert!(kandidaten("{Ganzzahl}").iter().all(|k| !["i32", "u8", "usize"].contains(&k.as_str())));
         assert!(kandidaten("Vec<u8>").iter().all(|k| k != "u8"));
-    }
-
-    #[test]
-    fn umbenennen_nur_im_code() {
-        let u = |t: &str| umbenennen(t, "Name", "name");
-        assert_eq!(u("let Name = 5; // Name\n/* Name */ f(Name, Namen, \"Name\");"), "let name = 5; // Name\n/* Name */ f(name, Namen, \"Name\");");
-        assert_eq!(u(r##"let a = r#"Name "{Name}"#; f("{Name}");"##), r##"let a = r#"Name "{Name}"#; f("{Name}");"##);
-        assert_eq!(u(r#"println!("Name {Name} {Name:?} {{Name}} {Namen}", Name);"#), r#"println!("Name {name} {name:?} {{Name}} {Namen}", name);"#);
-        assert_eq!(u(r#"println!("{:>Name$.Name$} {x:Name$}", 1);"#), r#"println!("{:>name$.name$} {x:name$}", 1);"#);
-        // Funktion im Makro ist kein Format-Text
-        assert_eq!(u(r#"vec![f("{Name}")]"#), r#"vec![f("{Name}")]"#);
     }
 
     #[test]

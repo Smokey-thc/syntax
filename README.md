@@ -21,28 +21,30 @@ Syntax is a simple, fast editor for Rust, built with [egui](https://github.com/e
 
 The built-in analyzer also explains what a line or a whole block does. It does not use AI for that, but a knowledge base of more than 2800 functions and methods from the Rust standard library. That is why it always gives the same, traceable answer.
 
-> The interface and `syntax-check` work in English and German. The analyzer's explanations and the translated error messages are German for now.
+> The interface, the explanations and `syntax-check` work in English and German. In English you see Rust's original error messages; the extra notes on error codes (like `E0382`) are German only.
 
 ## Features
 
 **Find and fix problems**
 - Errors and warnings right in the line, highlighted red or yellow, with a suggested fix
-- 🔧 **Fix** with one click: Syntax applies Rust's own correction, renames apply to the whole file
+- 🔧 **Fix** with one click: Syntax applies Rust's own correction, renames apply to the whole project
 - **Fix all** fixes every safe problem at once
 - Problems spanning several lines are marked completely
 - Notices right away when files change on disk (for example by an AI), reloads them and checks again; files deleted outside the editor disappear from the file tree and tabs
 
 **Understand your code**
 - Grey hints after the current line. They never end up in your file.
-- Hover a method to see what it does, matched to the type in your code (`HashMap::insert` instead of `Vec::insert`)
+- Hover a method to see what it does, matched to the exact type in your code (`HashMap::insert` instead of `Vec::insert`), also when the type is defined in another file. If the type is not certain, Syntax says so instead of guessing
 - A one-sentence summary for a block: "This block reads files, prints something …"
-- Autocomplete from the knowledge base: `.pu` → `.push()` with an explanation, pick with the keyboard or the mouse
-- Compiler errors with a code (like `E0382`) come with an explanation, in the editor and in `syntax-check`
+- Autocomplete: `.pu` → `.push()` with an explanation. If the type is certain, you only see what exists on it, including your own methods and fields. Pick with the keyboard or the mouse
+- Compiler errors with a code (like `E0382`) come with an explanation in German, in the editor and in `syntax-check`
 
 **Editor**
 - New files become `.rs` automatically and are named right in the file tree
 - Brackets and quotes close themselves: `()`, `[]`, `{}`, `""`
-- `cargo check` or Clippy on save, F5 runs the program
+- F2 renames a variable, function, type, field or method in every file. If it is not certain that a place means the same name, Syntax explains why and changes nothing; if the next check finds new errors, it undoes the rename
+- `cargo check` or Clippy on save, F5 runs the program, F6 runs the tests (`cargo test`)
+- Format on save like `cargo fmt`, with your `rustfmt.toml` (turn it on under **Settings › Analysis**)
 - Git: view changes, stage, commit, push and pull
 - 21 color themes, your own code and UI font, every shortcut can be changed
 - Interface in English or German
@@ -66,7 +68,7 @@ For the same kind of code the raw compiler output is several times longer; `synt
 syntax-check [folder] [--fix] [--en] [--clippy]
 
 --fix      apply safe fixes itself, then show only what is left
---en       original messages in English (default: German)
+--en       everything in English (default: German)
 --clippy   also run Clippy (must be installed)
 ```
 
@@ -75,10 +77,10 @@ Exit code: `0` no errors, `1` errors found, `2` checking failed.
 **Let it explain code** instead of having the AI read documentation:
 
 ```text
-syntax-check --erklaer src/main.rs:4
+syntax-check --explain src/main.rs:4 --en
 ```
 
-With `file:from-to` you also get one sentence about what the whole block does. These explanations are German for now.
+With `file:from-to` you also get one sentence about what the whole block does.
 
 **How to teach your AI**, for example in `AGENTS.md`:
 
@@ -125,7 +127,7 @@ cargo build --release
 
 Afterwards `syntax.exe` (the editor) and `syntax-check.exe` are in `target/release`.
 
-To build the installer (needs [Inno Setup 6](https://jrsoftware.org/isinfo.php)): raise `version` in `Cargo.toml`, then run `powershell -ExecutionPolicy Bypass -File installer\bauen.ps1`. `Syntax-Setup.exe` and `version.json` from `target/installer` belong on the website, the setup file first. Every running Syntax then offers the update.
+To release an update: raise `version` in `Cargo.toml`, then run `powershell -ExecutionPolicy Bypass -File installer\bauen.ps1 -Server user@host`. It builds `Syntax-<version>.zip` and `version.json` and puts them on the web server; every running Syntax then offers the update. `Syntax-Setup.exe` always downloads the latest package, so it only needs a rebuild (`-Installer`, needs [Inno Setup 6](https://jrsoftware.org/isinfo.php)) when `installer/syntax.iss` changes.
 
 The analyzer reads its knowledge base (`methoden.json`, `syntax.json` and `index.json` with the error code notes next to it) from `Documents\Rust Wissen Vault\_daten`. You can change the folder under **Settings › Analysis**. Without the knowledge base everything works except the explanations and autocomplete.
 
@@ -136,45 +138,17 @@ The analyzer reads its knowledge base (`methoden.json`, `syntax.json` and `index
 | `src/main.rs` | Interface: editor, sidebars, settings, themes |
 | `src/backend.rs` | Files, terminal, `cargo check`, Git, fixes, folder watcher |
 | `src/analyse.rs` | Analyzer: explain lines, translate messages, suggestions |
+| `src/englisch.rs` | English version of the explanations |
+| `src/verstehen.rs`, `src/umbenennen.rs` | Code understander: exact types, renaming across files |
 | `src/neu.rs` | Newest features; without this file Syntax builds the previous version (`build.rs`) |
 | `src/bin/syntax-check.rs` | The short problem list for people and AI |
 | `website/` | The site at syntax-editor.app |
 
 ## Roadmap
 
-**Done**
-- [x] Editor with problems shown in the line and translated messages
-- [x] Analyzer with a knowledge base, explanation hints, block summaries
-- [x] Explanations for more than 500 error codes from the Rust knowledge vault
-- [x] `syntax-check` for AI assistants, with `--fix` and `--erklaer file:line`
-- [x] Keyword explanations (`for`, `let`, `fn` …)
-- [x] Own style checker with 480 rules for 272 lints, across multiple lines too, with the groups Default/Pedantic/Nursery/Restriction like Clippy, including `rust-version`. Clippy is no longer needed
-- [x] `--fix` repairs in several rounds, the code still runs the same afterwards
-- [x] One-click fixes, reloading on changes, autocomplete
-- [x] Settings with color themes, fonts, shortcuts, language and GitHub
-- [x] Website at [syntax-editor.app](https://syntax-editor.app), with category tabs on phones
-- [x] Source code on GitHub, license: use yes, sell no
-- [x] Type-aware style rules: suggestions like `.iter().count()` → `.len()` only where the type in the file fits
-- [x] Method explanations matched to the type (`HashMap::insert` instead of `Vec::insert`)
-- [x] Explanation when hovering with the mouse
-- [x] Pick suggestions with the mouse
-- [x] Brackets and quotes close automatically (`()`, `[]`, `{}`, `""`)
-- [x] Files deleted outside the editor disappear from the file tree and tabs
-- [x] Fix for `let x: i32 = "5"` and a hint when a method is called like a function
-- [x] Own code understander (no Clippy, no rust-analyzer): rules that need a type only report when the type is certain
-- [x] Hover shows the type when it is certain, also for `match`/`if` values and std functions like `fs::read_to_string`
-- [x] Method texts matched to the certain type, also for numbers, `char` and `bool`
-
-**Next**
-- [ ] English explanations in the analyzer
-- [ ] `cargo fmt` on save and a test button for `cargo test`
-- [ ] Rename across multiple files
-
-**Later**
 - [ ] Load the knowledge base from a server: `api.syntax-editor.app`
 - [ ] Plugin store at `plugins.syntax-editor.app`
 - [ ] Support for **Python**, **JavaScript** and **C#**
-- [x] Installer and one-click updates (only asks syntax-editor.app for the latest version; can be turned off in the settings)
 - [ ] Legal notice and privacy policy for the website
 
 ## Credits

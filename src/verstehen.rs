@@ -7,6 +7,7 @@
 //! Variablen, damit nie der Typ einer anderen Variable herauskommt.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::OnceLock;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Art {
@@ -155,6 +156,10 @@ fn zahl_laenge(s: &str, nach_punkt: bool) -> usize {
     i
 }
 
+#[path = "umbenennen.rs"]
+mod umbenennen;
+pub use umbenennen::Plan;
+
 /// Ein sicher bekannter Typ. `kopf`: was er ist (`Vec`, `HashMap`, `[]` für Slice/Array, `str`, `u8`,
 /// `crate::Baum` für eigene Typen, `ext:…` für fremde Crates). `text`: wie er geschrieben steht.
 #[derive(Clone, Debug, PartialEq)]
@@ -272,6 +277,7 @@ fn element(t: &Typ) -> Option<Typ> {
 
 const SCHLUESSEL: [&str; 20] = ["mut", "ref", "box", "if", "in", "_", "true", "false", "let", "else", "match", "as", "move", "return", "where", "for", "while", "loop", "fn", "dyn"];
 
+#[derive(Default)]
 struct Datei {
     text: String,
     toks: Vec<Tok>,
@@ -280,13 +286,25 @@ struct Datei {
     globs: Vec<String>,
     /// eigene Typen dieser Datei, mit Anzahl (zweimal: per `cfg` o. ä., dann unklar)
     eigene: HashMap<String, usize>,
-    bind: Vec<Bindung>,
-    fns: Vec<FnBereich>,
+    fns: Vec<FnDef>,
+    bloecke: Vec<Block>,
+    /// Namen aus `mod name`
+    module: Vec<String>,
+    /// eigene Makros: (Name, enthält `let`)
+    makros: Vec<(String, bool)>,
     /// `const`/`static` der Datei mit eindeutigem Namen und sicherem Typ
-    konst: HashMap<String, Typ>,
+    konst: OnceLock<HashMap<String, Typ>>,
+    /// erst beim ersten Blick in die Datei berechnet: in großen Projekten braucht man die wenigsten
+    bind: OnceLock<(Vec<Bindung>, Vec<FnBereich>)>,
 }
 
 impl Datei {
+    fn lesen(text: &str) -> Datei {
+        let toks = lexen(text);
+        let paar = paare(text, &toks);
+        Datei { text: text.to_owned(), toks, paar, ..Datei::default() }
+    }
+
     fn s(&self, k: usize) -> &str {
         self.toks.get(k).map_or("", |t| &self.text[t.von..t.bis])
     }
@@ -469,7 +487,8 @@ struct FnDef {
     rumpf: Option<(usize, usize)>,
     ret: Option<(usize, usize)>,
     gen: Vec<String>,
-    block: Option<usize>,
+    /// (Datei, Nummer in `Datei::bloecke`)
+    block: Option<(usize, usize)>,
     lokal: bool,
 }
 
@@ -481,6 +500,9 @@ struct Block {
     selbst: Option<(usize, usize)>,
     gen: Vec<String>,
     trait_def: bool,
+    /// `impl Trait for X`
+    trait_impl: bool,
+    selbst_typ: OnceLock<Option<Typ>>,
 }
 
 struct StructDef {
@@ -497,65 +519,167 @@ enum Variante {
 
 struct EnumDef {
     datei: usize,
+    /// Token der `{`
+    auf: usize,
     gen: Vec<String>,
     varianten: Vec<(String, Variante)>,
 }
 
-/// Das ganze Projekt verstanden: alle Dateien mit ihren Variablen und Typen
+/// Das ganze Projekt verstanden: alle Dateien mit ihren Variablen und Typen.
+/// Alles, was nach einem Namen sucht, geht über einen Index: sonst wächst die Zeit mit dem Quadrat der Projektgröße.
+#[derive(Default)]
 pub struct Projekt {
     dateien: Vec<Datei>,
     pfade: Vec<String>,
+    nach_pfad: HashMap<String, usize>,
+    nach_modul: HashMap<String, Vec<usize>>,
     defs: HashMap<String, usize>,
     structs: HashMap<String, Vec<StructDef>>,
     enums: HashMap<String, Vec<EnumDef>>,
-    fns: Vec<FnDef>,
-    bloecke: Vec<Block>,
-    makros: HashMap<String, bool>,
-    /// Namen aus `mod name`
-    module: HashSet<String>,
+    /// Name einer Funktion → (Datei, Nummer in `Datei::fns`)
+    fn_index: HashMap<String, Vec<(usize, usize)>>,
+    /// importierter Name → Dateien
+    import_index: HashMap<String, Vec<usize>>,
+    /// Wie oft es den Namen gibt: Enum-Varianten, `mod name`, eigene Makros, davon die mit `let`
+    varianten: HashMap<String, usize>,
+    module: HashMap<String, usize>,
+    makros: HashMap<String, usize>,
+    let_makros: HashMap<String, usize>,
     /// eigene Typen ohne Generika mit `#[derive(Copy)]`: (Datei, Name)
     copy: HashSet<(usize, String)>,
     /// `impl Copy for X`: Token-Bereich von X
     copy_impls: Vec<(usize, usize, usize)>,
 }
 
+fn plus(m: &mut HashMap<String, usize>, name: &str) {
+    *m.entry(name.to_owned()).or_default() += 1;
+}
+
+fn minus(m: &mut HashMap<String, usize>, name: &str, n: usize) {
+    if let Some(x) = m.get_mut(name) {
+        *x -= n;
+        if *x == 0 {
+            m.remove(name);
+        }
+    }
+}
+
 impl Projekt {
     /// `texte`: (Pfad, Inhalt) aller .rs-Dateien
     pub fn neu(texte: &[(String, String)]) -> Projekt {
-        let mut p = Projekt { dateien: Vec::new(), pfade: Vec::new(), defs: HashMap::new(), structs: HashMap::new(), enums: HashMap::new(), fns: Vec::new(), bloecke: Vec::new(), makros: HashMap::new(), module: HashSet::new(), copy: HashSet::new(), copy_impls: Vec::new() };
-        for (pfad, text) in texte {
-            let toks = lexen(text);
-            let paar = paare(text, &toks);
-            p.pfade.push(pfad.clone());
-            p.dateien.push(Datei { text: text.clone(), toks, paar, importe: Vec::new(), globs: Vec::new(), eigene: HashMap::new(), bind: Vec::new(), fns: Vec::new(), konst: HashMap::new() });
-        }
-        for d in 0..p.dateien.len() {
-            p.sammeln(d);
-        }
-        // eine Funktion in einem anderen Funktionsrumpf ist lokal und zählt nicht als Projekt-Funktion
-        let ruempfe: Vec<(usize, usize, usize)> = p.fns.iter().filter_map(|f| f.rumpf.map(|r| (f.datei, r.0, r.1))).collect();
-        for f in &mut p.fns {
-            f.lokal = ruempfe.iter().any(|&(d, a, b)| d == f.datei && a < f.fn_k && f.fn_k < b);
-        }
-        for d in 0..p.dateien.len() {
-            let konst = p.konstanten(d);
-            p.dateien[d].konst = konst;
-            let (bind, fns) = p.binden(d);
-            p.dateien[d].bind = bind;
-            p.dateien[d].fns = fns;
+        let mut p = Projekt::default();
+        let gelesen = crate::backend::parallel(texte, |(_, text)| Datei::lesen(text));
+        for ((pfad, _), datei) in texte.iter().zip(gelesen) {
+            p.anlegen(pfad, datei);
         }
         p
     }
 
+    /// Neuer Inhalt für eine Datei; alle anderen bleiben gelesen. Eine unbekannte Datei kommt dazu.
+    pub fn ersetzen(&mut self, pfad: &str, text: &str) {
+        match self.datei(pfad) {
+            Some(d) if self.dateien[d].text == text => return,
+            Some(d) => {
+                self.vergessen(d);
+                self.dateien[d] = Datei::lesen(text);
+                self.sammeln(d);
+            }
+            None => self.anlegen(pfad, Datei::lesen(text)),
+        }
+        // Typen können in jeder Datei vom geänderten Code abhängen
+        for f in &mut self.dateien {
+            f.konst.take();
+            f.bind.take();
+            for b in &mut f.bloecke {
+                b.selbst_typ.take();
+            }
+        }
+    }
+
+    fn anlegen(&mut self, pfad: &str, datei: Datei) {
+        let d = self.dateien.len();
+        self.pfade.push(pfad.to_owned());
+        self.nach_pfad.entry(pfad.to_owned()).or_insert(d);
+        self.dateien.push(datei);
+        if let Some(m) = self.modulpfad(d).map(|m| m.join("/")) {
+            self.nach_modul.entry(m).or_default().push(d);
+        }
+        self.sammeln(d);
+    }
+
+    /// Gegenstück zu `sammeln`: nimmt alles aus den Listen, was aus Datei `d` kommt
+    fn vergessen(&mut self, d: usize) {
+        let f = std::mem::take(&mut self.dateien[d]);
+        for (name, n) in &f.eigene {
+            minus(&mut self.defs, name, *n);
+            if let Some(v) = self.structs.get_mut(name) {
+                v.retain(|x| x.datei != d);
+            }
+            if let Some(v) = self.enums.get_mut(name) {
+                for (n, _) in v.iter().filter(|x| x.datei == d).flat_map(|x| &x.varianten) {
+                    minus(&mut self.varianten, n, 1);
+                }
+                v.retain(|x| x.datei != d);
+                if v.is_empty() {
+                    self.enums.remove(name); // `contains_key` heißt: gibt es
+                }
+            }
+        }
+        for x in &f.fns {
+            if let Some(v) = self.fn_index.get_mut(&x.name) {
+                v.retain(|(e, _)| *e != d);
+            }
+        }
+        for (n, _) in &f.importe {
+            if let Some(v) = self.import_index.get_mut(n) {
+                v.retain(|e| *e != d);
+            }
+        }
+        for m in &f.module {
+            minus(&mut self.module, m, 1);
+        }
+        for (m, hat_let) in &f.makros {
+            minus(&mut self.makros, m, 1);
+            if *hat_let {
+                minus(&mut self.let_makros, m, 1);
+            }
+        }
+        self.copy.retain(|(e, _)| *e != d);
+        self.copy_impls.retain(|(e, _, _)| *e != d);
+    }
+
     fn datei(&self, pfad: &str) -> Option<usize> {
-        self.pfade.iter().position(|p| p == pfad)
+        self.nach_pfad.get(pfad).copied()
+    }
+
+    /// Alle Funktionen, die `name` heißen
+    fn fns_mit(&self, name: &str) -> impl Iterator<Item = &FnDef> {
+        self.fn_index.get(name).into_iter().flatten().map(|&(d, i)| &self.dateien[d].fns[i])
+    }
+
+    fn block(&self, (d, i): (usize, usize)) -> &Block {
+        &self.dateien[d].bloecke[i]
+    }
+
+    fn konst(&self, d: usize) -> &HashMap<String, Typ> {
+        self.dateien[d].konst.get_or_init(|| self.konstanten(d))
+    }
+
+    /// Variablen und Funktionen der Datei `d`
+    fn gebunden(&self, d: usize) -> &(Vec<Bindung>, Vec<FnBereich>) {
+        self.dateien[d].bind.get_or_init(|| self.binden(d))
+    }
+
+    fn sicht(&self, d: usize) -> Sicht<'_> {
+        let (bind, fns) = self.gebunden(d);
+        Sicht { p: self, d, bind, fns, konst: self.konst(d) }
     }
 
     /// Typ der Variable `name`, wie sie an Stelle `byte` gilt
     pub fn typ_von(&self, pfad: &str, name: &str, byte: usize) -> Option<Typ> {
         let d = self.datei(pfad)?;
-        let f = &self.dateien[d];
-        sicht_typ_von(&f.bind, &f.fns, &f.konst, name, byte)
+        let s = self.sicht(d);
+        sicht_typ_von(s.bind, s.fns, s.konst, name, byte)
     }
 
     /// Typ des Ausdrucks, der direkt vor `byte` endet: `self.liste` in `self.liste.iter()`, wenn `byte` auf dem `.` steht
@@ -564,7 +688,7 @@ impl Projekt {
         let f = &self.dateien[d];
         let j = f.toks.iter().rposition(|t| t.bis <= byte)?;
         let k = f.anfang(j)?;
-        let sicht = Sicht { p: self, d, bind: &f.bind, fns: &f.fns, konst: &f.konst };
+        let sicht = self.sicht(d);
         sicht.kette(k, j + 1)
     }
 
@@ -587,13 +711,85 @@ impl Projekt {
             ende = *f.paar.get(ende + 1).filter(|&&z| z != usize::MAX)?;
         }
         let k = f.anfang(ende)?;
-        let sicht = Sicht { p: self, d, bind: &f.bind, fns: &f.fns, konst: &f.konst };
+        let sicht = self.sicht(d);
         // da, wo die Variable entsteht (`let x = …`, Parameter, `|x|`): die Bindung, deren Muster hier steht
         let b = f.toks[j].von;
-        if let Some(bd) = f.bind.iter().find(|bd| bd.name == wort && bd.muster.0 <= b && b < bd.muster.1) {
+        if let Some(bd) = sicht.bind.iter().find(|bd| bd.name == wort && bd.muster.0 <= b && b < bd.muster.1) {
             return bd.typ.clone();
         }
         sicht.kette(k, ende + 1)
+    }
+
+    /// Woher der erste Name eines Pfads kommt, wie er in `pfad` geschrieben steht: `Some("tokio")` für fremde Crates und std,
+    /// `Some("crate")` für eigenen Code, None: nicht sicher
+    fn herkunft(&self, d: usize, erst: &str) -> Option<String> {
+        let f = &self.dateien[d];
+        if matches!(erst, "crate" | "self" | "super" | "Self") {
+            return Some("crate".into());
+        }
+        let importe: HashSet<&str> = f.importe.iter().filter(|(n, _)| n == erst).map(|(_, p)| p.as_str()).collect();
+        if importe.len() > 1 {
+            return None;
+        }
+        let eigen = self.defs.contains_key(erst) || self.module.contains_key(erst) || self.fns_mit(erst).any(|x| x.block.is_none());
+        if let Some(p) = importe.into_iter().next() {
+            let anfang = p.split("::").next().unwrap_or("");
+            return Some(if self.intern_anfang(p) { "crate".into() } else { anfang.to_owned() });
+        }
+        if eigen {
+            return Some("crate".into());
+        }
+        // `use serenity::prelude::*`: nur wenn alle fremden Globs aus derselben Crate kommen
+        let globs: HashSet<&str> = f.globs.iter().filter(|g| !self.intern_anfang(g)).filter_map(|g| g.split("::").next()).collect();
+        match globs.len() {
+            0 => Some(erst.to_owned()), // Name einer Crate, oder etwas aus dem Prelude
+            1 => globs.into_iter().next().map(str::to_owned),
+            _ => None,
+        }
+    }
+
+    /// Kommt der erste Name eines Pfads (`time` in `time::sleep`) aus einer dieser Crates?
+    pub fn aus_crate(&self, pfad: &str, erst: &str, crates: &[&str]) -> bool {
+        self.datei(pfad).and_then(|d| self.herkunft(d, erst)).is_some_and(|h| crates.contains(&h.as_str()))
+    }
+
+    /// Ist der erste Name eines Pfads sicher etwas anderes als std (eigener Code oder eine fremde Crate)?
+    pub fn nicht_std(&self, pfad: &str, erst: &str) -> bool {
+        let Some(d) = self.datei(pfad) else { return false };
+        match self.herkunft(d, erst) {
+            Some(h) => h != erst && !matches!(h.as_str(), "std" | "core" | "alloc"),
+            None => true,
+        }
+    }
+
+    /// Crates, die in dieser Datei vorkommen: importiert oder als `crate::…` geschrieben
+    pub fn nutzt_crate(&self, pfad: &str, name: &str) -> bool {
+        let Some(d) = self.datei(pfad) else { return false };
+        let f = &self.dateien[d];
+        (0..f.toks.len()).any(|k| f.s(k) == name && f.s(k + 1) == "::" && (k == 0 || f.s(k - 1) != "::"))
+    }
+
+    /// Gibt es im Projekt irgendeine Funktion oder Methode, die so heißt?
+    pub fn hat_fn(&self, name: &str) -> bool {
+        self.fns_mit(name).next().is_some()
+    }
+
+    /// Methoden (mit `self`) und Felder eines eigenen Typs, für die Vorschläge beim Tippen: (Name, ist Methode)
+    pub fn eigene_namen(&self, typ: &Typ) -> Vec<(String, bool)> {
+        let Some((name, datei)) = self.eigen_name(typ) else { return Vec::new() };
+        let mut out: Vec<(String, bool)> = Vec::new();
+        for x in self.dateien.iter().flat_map(|f| &f.fns) {
+            let hat_self = (x.param.0 + 1..x.param.1).take(4).any(|k| self.dateien[x.datei].s(k) == "self");
+            if hat_self && !x.lokal && x.block.and_then(|b| self.block_selbst(b)).is_some_and(|t| t.kopf == typ.kopf) {
+                out.push((x.name.clone(), true));
+            }
+        }
+        for sd in self.structs.get(name).into_iter().flatten().filter(|sd| datei.is_none_or(|d| d == sd.datei)) {
+            out.extend(sd.felder.iter().filter(|(n, _, _)| !n.starts_with(|z: char| z.is_ascii_digit())).map(|(n, _, _)| (n.clone(), false)));
+        }
+        out.sort();
+        out.dedup();
+        out
     }
 
     // ---------- Sammeln: Importe, Typen, Funktionen, Blöcke ----------
@@ -639,7 +835,7 @@ impl Projekt {
                     }
                     if s == "trait" {
                         if let Some(o) = f.finde(k + 2, n, &["{", ";"], true).filter(|&o| f.s(o) == "{") {
-                            bloecke.push(Block { datei: d, von: o, bis: f.paar[o], selbst: None, gen: f.generika(k + 2), trait_def: true });
+                            bloecke.push(Block { datei: d, von: o, bis: f.paar[o], selbst: None, gen: f.generika(k + 2), trait_def: true, trait_impl: false, selbst_typ: OnceLock::new() });
                         }
                     }
                 }
@@ -661,7 +857,7 @@ impl Projekt {
                         if f.s(start) == "Copy" && typ_start == start + 2 && f.s(k + 1) != "<" {
                             copy_impls.push((d, typ_start, ende));
                         }
-                        bloecke.push(Block { datei: d, von: o, bis: f.paar[o], selbst: Some((typ_start, ende)), gen, trait_def: false });
+                        bloecke.push(Block { datei: d, von: o, bis: f.paar[o], selbst: Some((typ_start, ende)), gen, trait_def: false, trait_impl: typ_start != start, selbst_typ: OnceLock::new() });
                     }
                 }
                 "fn" if f.wort(k + 1) => {
@@ -673,32 +869,53 @@ impl Projekt {
             }
             k += 1;
         }
-        let basis = self.bloecke.len();
-        for mut fd in fns {
-            fd.block = bloecke.iter().enumerate().filter(|(_, b)| b.von < fd.fn_k && fd.fn_k < b.bis).max_by_key(|(_, b)| b.von).map(|(i, _)| basis + i);
-            self.fns.push(fd);
+        for fd in &mut fns {
+            fd.block = bloecke.iter().enumerate().filter(|(_, b)| b.von < fd.fn_k && fd.fn_k < b.bis).max_by_key(|(_, b)| b.von).map(|(i, _)| (d, i));
         }
-        self.bloecke.extend(bloecke);
+        // eine Funktion in einem anderen Funktionsrumpf ist lokal und zählt nicht als Projekt-Funktion.
+        // `fns` steht in der Reihenfolge im Text: das bisher weiteste Rumpfende reicht zum Vergleichen.
+        let mut weitestes = 0;
+        for fd in &mut fns {
+            fd.lokal = fd.fn_k < weitestes;
+            weitestes = weitestes.max(fd.rumpf.map_or(0, |r| r.1));
+        }
+        for (i, fd) in fns.iter().enumerate() {
+            self.fn_index.entry(fd.name.clone()).or_default().push((d, i));
+        }
         for name in defs {
-            *self.defs.entry(name).or_default() += 1;
+            plus(&mut self.defs, &name);
         }
         for (name, sd) in structs {
             self.structs.entry(name).or_default().push(sd);
         }
         for (name, ed) in enums {
+            for (n, _) in &ed.varianten {
+                plus(&mut self.varianten, n);
+            }
             self.enums.entry(name).or_default().push(ed);
         }
-        self.module.extend(module);
+        for m in &module {
+            plus(&mut self.module, m);
+        }
+        for (m, hat_let) in &makros {
+            plus(&mut self.makros, m);
+            if *hat_let {
+                plus(&mut self.let_makros, m);
+            }
+        }
+        for (n, _) in &importe {
+            self.import_index.entry(n.clone()).or_default().push(d);
+        }
         self.copy.extend(copy.into_iter().map(|n| (d, n)));
         self.copy_impls.extend(copy_impls);
-        for (name, let_drin) in makros {
-            let e = self.makros.entry(name).or_default();
-            *e |= let_drin;
-        }
         let f = &mut self.dateien[d];
         f.importe = importe;
         f.globs = globs;
         f.eigene = eigene;
+        f.fns = fns;
+        f.bloecke = bloecke;
+        f.module = module;
+        f.makros = makros;
     }
 
     // ---------- Typen auflösen ----------
@@ -751,13 +968,13 @@ impl Projekt {
 
     /// Wird `x` irgendwo von außerhalb importiert (oder umbenannt)? Dann kann `x` auch etwas anderes als der eigene Typ sein.
     fn irgendwo_importiert(&self, x: &str) -> bool {
-        self.dateien.iter().any(|f| f.importe.iter().any(|(n, p)| n == x && !self.intern(p, x)))
+        self.import_index.get(x).into_iter().flatten().any(|&d| self.dateien[d].importe.iter().any(|(n, p)| n == x && !self.intern(p, x)))
     }
 
     /// Pfad, der im eigenen Crate anfängt: `crate::…`, `self::…`, `super::…`, ein eigenes Modul oder ein eigener Typ (`Enum::*`)
     fn intern_anfang(&self, pfad: &str) -> bool {
         let erst = pfad.split("::").next().unwrap_or("");
-        matches!(erst, "crate" | "self" | "super") || self.module.contains(erst) || self.defs.contains_key(erst)
+        matches!(erst, "crate" | "self" | "super") || self.module.contains_key(erst) || self.defs.contains_key(erst)
     }
 
     /// Import aus dem eigenen Crate, ohne Umbenennung: `use crate::a::X`, `use super::X`, `use a::X` (eigenes Modul a)
@@ -813,9 +1030,8 @@ impl Projekt {
             i += 1;
         }
         modul.extend_from_slice(&seg[i..seg.len() - 1]);
-        let treffer: Vec<usize> = (0..self.dateien.len()).filter(|&x| self.modulpfad(x).as_deref() == Some(&modul[..])).collect();
-        match treffer.as_slice() {
-            [x] => Some(*x),
+        match self.nach_modul.get(&modul.join("/")).map(Vec::as_slice) {
+            Some([x]) => Some(*x),
             _ => None,
         }
     }
@@ -841,8 +1057,8 @@ impl Projekt {
             return None;
         }
         let mut koepfe = HashSet::new();
-        for (d, f) in self.dateien.iter().enumerate() {
-            for (n, p) in &f.importe {
+        for &d in self.import_index.get(x).into_iter().flatten() {
+            for (n, p) in &self.dateien[d].importe {
                 if n == x {
                     let seg: Vec<&str> = p.split("::").collect();
                     if !matches!(seg[0], "std" | "core" | "alloc") {
@@ -878,7 +1094,7 @@ impl Projekt {
                         self.kopf_von_pfad(d, &voll)
                     }
                     // eigenes Modul (`mod a;`): `a::X` ist der eigene Typ, wenn keine Crate so heißt
-                [] if self.module.contains(erst) && !self.irgendwo_importiert(erst) => self.eigen_ueber_pfad(d, seg),
+                [] if self.module.contains_key(erst) && !self.irgendwo_importiert(erst) => self.eigen_ueber_pfad(d, seg),
                 [] | [_] => Some(format!("ext:{}", seg.join("::"))),
                     _ => None,
                 }
@@ -974,10 +1190,9 @@ impl Projekt {
     }
 
     /// `Self` eines Blocks
-    fn block_selbst(&self, b: usize) -> Option<Typ> {
-        let bl = &self.bloecke[b];
-        let (von, bis) = bl.selbst?;
-        self.typ_aus(bl.datei, von, bis, &bl.gen, None)
+    fn block_selbst(&self, b: (usize, usize)) -> Option<Typ> {
+        let bl = self.block(b);
+        bl.selbst_typ.get_or_init(|| bl.selbst.and_then(|(von, bis)| self.typ_aus(bl.datei, von, bis, &bl.gen, None))).clone()
     }
 
     /// Rückgabetyp einer Funktion
@@ -986,7 +1201,7 @@ impl Projekt {
         let mut gen = fd.gen.clone();
         let mut selbst = None;
         if let Some(b) = fd.block {
-            gen.extend(self.bloecke[b].gen.iter().cloned());
+            gen.extend(self.block(b).gen.iter().cloned());
             selbst = self.block_selbst(b);
         }
         self.typ_aus(fd.datei, von, bis, &gen, selbst.as_ref())
@@ -997,7 +1212,7 @@ impl Projekt {
         if self.dateien[d].importe.iter().any(|(n, p)| n == name && !self.intern(p, name)) {
             return None;
         }
-        let alle: Vec<&FnDef> = self.fns.iter().filter(|f| f.name == name && (f.block.is_none() || f.lokal)).collect();
+        let alle: Vec<&FnDef> = self.fns_mit(name).filter(|f| f.block.is_none() || f.lokal).collect();
         match alle.as_slice() {
             [f] if !f.lokal => self.rueckgabe(f),
             _ => None,
@@ -1007,10 +1222,9 @@ impl Projekt {
     /// Methode oder zugehörige Funktion `name` eines eigenen Typs (`crate::X`)
     fn eigene_methode(&self, typ: &Typ, name: &str) -> Option<Typ> {
         let passend: Vec<&FnDef> = self
-            .fns
-            .iter()
-            .filter(|f| f.name == name && !f.lokal)
-            .filter(|f| f.block.is_some_and(|b| !self.bloecke[b].trait_def && self.block_selbst(b).is_some_and(|s| s.kopf == typ.kopf)))
+            .fns_mit(name)
+            .filter(|f| !f.lokal)
+            .filter(|f| f.block.is_some_and(|b| !self.block(b).trait_def && self.block_selbst(b).is_some_and(|s| s.kopf == typ.kopf)))
             .collect();
         match passend.as_slice() {
             [f] => self.rueckgabe(f),
@@ -1038,7 +1252,7 @@ impl Projekt {
 
     /// Gibt es irgendwo eine Variante oder Funktion, die so heißt? Dann ist `Some(…)` & Co. nicht sicher das aus std.
     fn verdeckt(&self, name: &str) -> bool {
-        self.fns.iter().any(|f| f.name == name) || self.enums.values().flatten().any(|e| e.varianten.iter().any(|(n, _)| n == name)) || self.defs.contains_key(name)
+        self.hat_fn(name) || self.varianten.contains_key(name) || self.defs.contains_key(name)
     }
 
     // ---------- Muster: welcher Name bekommt welchen Typ ----------
@@ -1165,7 +1379,7 @@ impl Projekt {
             if !f.wort(n) || f.s(n + 1) != ":" || f.s(n) == "_" {
                 continue;
             }
-            let im_block = self.bloecke.iter().any(|b| b.datei == d && b.von < k && k < b.bis);
+            let im_block = f.bloecke.iter().any(|b| b.von < k && k < b.bis);
             let ende = f.finde(n + 2, f.toks.len(), &["=", ";"], true).unwrap_or(n + 2);
             let e = gesehen.entry(f.s(n).to_owned()).or_insert(Some((n + 2, ende)));
             if im_block || e.is_some_and(|x| x != (n + 2, ende)) {
@@ -1179,14 +1393,14 @@ impl Projekt {
         let mut bind: Vec<Bindung> = Vec::new();
         let mut bereiche: Vec<FnBereich> = Vec::new();
         let f = &self.dateien[d];
-        let mut defs: Vec<&FnDef> = self.fns.iter().filter(|x| x.datei == d && x.rumpf.is_some()).collect();
+        let mut defs: Vec<&FnDef> = f.fns.iter().filter(|x| x.rumpf.is_some()).collect();
         defs.sort_by_key(|x| x.fn_k);
         for fd in defs {
             let (auf, zu) = fd.rumpf.unwrap_or_default();
             let mut gen = fd.gen.clone();
             let mut selbst = None;
             if let Some(b) = fd.block {
-                gen.extend(self.bloecke[b].gen.iter().cloned());
+                gen.extend(self.block(b).gen.iter().cloned());
                 selbst = self.block_selbst(b);
             }
             let (rv, rb) = (f.toks[auf].von, f.toks[zu].bis);
@@ -1254,7 +1468,7 @@ impl Projekt {
                 k = f.paar.get(k + 3).copied().filter(|&e| e != usize::MAX).map_or(k + 1, |e| e + 1);
                 continue;
             }
-            let sicht = Sicht { p: self, d, bind: &bind[..], fns: bereiche, konst: &f.konst };
+            let sicht = Sicht { p: self, d, bind: &bind[..], fns: bereiche, konst: self.konst(d) };
             let mut neu: Vec<Bindung> = Vec::new();
             match s {
                 "let" if !matches!(vorher, "if" | "while" | "&&") => {
@@ -1283,14 +1497,16 @@ impl Projekt {
                     let block = auf_k.map_or(zu, |b| f.paar[b]);
                     // bei `if let … = a && b` ist unklar, wo der Wert aufhört
                     let typ = auf_k.filter(|&b| f.finde(gleich + 1, b, &["&&", "||"], false).is_none()).and_then(|b| sicht.ausdruck(gleich + 1, b));
-                    self.binde_muster(d, k + 1, gleich, typ.as_ref(), gen, selbst, (f.toks[k].von, f.toks[block.min(zu)].bis), &mut neu);
+                    // im Wert selbst gilt noch der alte Name: `if let Some(x) = x`
+                    let ab = auf_k.map_or(zu, |b| f.finde(gleich + 1, b, &["&&", "||"], false).unwrap_or(b));
+                    self.binde_muster(d, k + 1, gleich, typ.as_ref(), gen, selbst, (f.toks[ab].von, f.toks[block.min(zu)].bis), &mut neu);
                 }
                 "for" if f.s(k + 1) != "<" => {
                     if let Some(in_k) = f.finde(k + 1, zu, &["in"], false) {
                         let auf_k = f.finde(in_k, zu, &["{"], false);
                         let block = auf_k.map_or(zu, |b| f.paar[b]);
                         let typ = auf_k.and_then(|b| sicht.ausdruck(in_k + 1, b)).and_then(|t| element(&t));
-                        self.binde_muster(d, k + 1, in_k, typ.as_ref(), gen, selbst, (f.toks[k].von, f.toks[block.min(zu)].bis), &mut neu);
+                        self.binde_muster(d, k + 1, in_k, typ.as_ref(), gen, selbst, (f.toks[auf_k.unwrap_or(zu)].von, f.toks[block.min(zu)].bis), &mut neu);
                     }
                 }
                 "match" => {
@@ -1313,7 +1529,8 @@ impl Projekt {
                 // Closure-Parameter: `|a, b: u8|` am Anfang eines Ausdrucks
                 "|" if matches!(vorher, "(" | "," | "=" | "{" | ";" | "=>" | "move" | "return" | "[" | "&&" | "||" | "!" | ":") => {
                     if let Some(ende) = f.finde(k + 1, zu, &["|"], true) {
-                        let rumpf_ende = if f.s(ende + 1) == "{" { f.toks[f.paar[ende + 1]].bis } else { schluss(&offen) };
+                        // ohne `{`: bis zum `,` oder `;` dahinter
+                        let rumpf_ende = if f.s(ende + 1) == "{" { f.toks[f.paar[ende + 1].min(zu)].bis } else { f.finde(ende + 1, zu, &[",", ";"], true).map_or(usize::MAX, |e| f.toks[e].von).min(schluss(&offen)) };
                         let params = teile(f, k + 1, ende);
                         let erwartet = sicht.closure_params(k, params.len());
                         for (i, (j, e)) in params.into_iter().enumerate() {
@@ -1328,9 +1545,9 @@ impl Projekt {
                     }
                 }
                 // eigene Makros, die `let` enthalten, können übergebene Namen neu binden
-                _ if f.wort(k) && f.s(k + 1) == "!" && self.makros.get(s).copied().unwrap_or(false) => {
+                _ if f.wort(k) && f.s(k + 1) == "!" && self.let_makros.contains_key(s) => {
                     if let Some(e) = f.paar.get(k + 2).copied().filter(|&e| e != usize::MAX) {
-                        for x in muster_namen(f, k + 3, e) {
+                        for x in alle_namen(f, k + 3, e).map(|x| f.s(x).to_owned()) {
                             neu.push(Bindung { name: x, typ: None, von: f.toks[e].bis, bis: schluss(&offen), muster: (0, 0) });
                         }
                     }
@@ -1354,20 +1571,28 @@ fn einzelner_name(f: &Datei, von: usize, bis: usize) -> Option<usize> {
 
 /// Alle Namen, die ein Muster bindet. Lieber einer zu viel (der verdeckt dann nur) als einer zu wenig.
 fn muster_namen(f: &Datei, von: usize, bis: usize) -> Vec<String> {
+    // `S { feld: x }` bindet nur x
+    alle_namen(f, von, bis).filter(|&x| f.s(x + 1) != ":").map(|x| f.s(x).to_owned()).collect()
+}
+
+fn alle_namen(f: &Datei, von: usize, bis: usize) -> impl Iterator<Item = usize> + '_ {
     (von..bis)
         .filter(|&x| f.wort(x) && !SCHLUESSEL.contains(&f.s(x)))
         .filter(|&x| !matches!(f.s(x + 1), "(" | "{" | "::" | "!") && (x == 0 || !matches!(f.s(x - 1), "::" | ".")))
-        .map(|x| f.s(x).to_owned())
-        .collect()
 }
 
 fn sicht_typ_von(bind: &[Bindung], fns: &[FnBereich], konst: &HashMap<String, Typ>, name: &str, byte: usize) -> Option<Typ> {
-    let fn_start = fns.iter().filter(|b| b.von <= byte && byte < b.bis).map(|b| b.von).max()?;
-    match bind.iter().filter(|b| b.name == name && b.von <= byte && byte < b.bis && b.von >= fn_start).max_by_key(|b| b.von) {
+    match sicht_bindung(bind, fns, name, byte) {
         Some(b) => b.typ.clone(),
         // keine Variable dieses Namens: Konstante der Datei
-        None => konst.get(name).cloned(),
+        None => fns.iter().any(|b| b.von <= byte && byte < b.bis).then(|| konst.get(name).cloned()).flatten(),
     }
+}
+
+/// Die Bindung, die `name` an Stelle `byte` meint
+fn sicht_bindung<'a>(bind: &'a [Bindung], fns: &[FnBereich], name: &str, byte: usize) -> Option<&'a Bindung> {
+    let fn_start = fns.iter().filter(|b| b.von <= byte && byte < b.bis).map(|b| b.von).max()?;
+    bind.iter().filter(|b| b.name == name && b.von <= byte && byte < b.bis && b.von >= fn_start).max_by_key(|b| b.von)
 }
 
 /// Blick in eine Datei mit den Bindungen, die bis jetzt bekannt sind
@@ -2247,7 +2472,7 @@ fn enum_varianten(f: &Datei, d: usize, k: usize) -> Option<EnumDef> {
         };
         varianten.push((f.s(a).to_owned(), v));
     }
-    Some(EnumDef { datei: d, gen, varianten })
+    Some(EnumDef { datei: d, auf: o, gen, varianten })
 }
 
 /// `fn name<…>(…) -> R where … { … }` ab dem `fn` bei `k`
@@ -2271,6 +2496,38 @@ mod tests {
 
     fn arten(t: &str) -> Vec<(Art, &str)> {
         lexen(t).into_iter().map(|x| (x.art, &t[x.von..x.bis])).collect()
+    }
+
+    /// Eine Datei austauschen muss dasselbe ergeben wie alles neu lesen, auch wenn andere Dateien davon abhängen
+    #[test]
+    fn ersetzen_wie_neu_gelesen() {
+        let haupt = "mod typen;\nuse typen::Baum;\nfn f(b: Baum) {\n    let h = b.hoehe();\n    let o = Some(1u8);\n    m!(o);\n    /*A*/\n}\n";
+        let a = "pub struct Baum { pub n: u8 }\nimpl Baum {\n    pub fn hoehe(&self) -> u32 { 1 }\n}\n";
+        let varianten = [
+            a.to_owned(),
+            a.replace("u32", "String"),
+            format!("{a}pub enum E {{ Some(u8) }}\nmacro_rules! m {{ ($x:ident) => {{ let $x = 1; }} }}\n"),
+            format!("{a}mod innen {{ pub struct Baum; }}\n"),
+            String::new(),
+        ];
+        let texte = |b: &str| [("src/main.rs".to_owned(), haupt.to_owned()), ("src/typen.rs".to_owned(), b.to_owned())];
+        let stand = |p: &Projekt| {
+            let ort = haupt.find("/*A*/").unwrap();
+            let mut namen: Vec<String> = p.fn_index.iter().filter(|(_, v)| !v.is_empty()).map(|(n, v)| format!("{n}{}", v.len())).collect();
+            namen.extend([&p.defs, &p.varianten, &p.module, &p.makros, &p.let_makros].iter().enumerate().flat_map(|(i, m)| m.iter().map(move |(n, z)| format!("{i}{n}{z}"))));
+            namen.extend(p.enums.keys().cloned());
+            namen.sort();
+            (["b", "h", "o"].map(|n| p.typ_von("src/main.rs", n, ort).map(|t| t.kopf)), namen)
+        };
+        let mut p = Projekt::neu(&texte(a));
+        assert_eq!(stand(&p).0[1].as_deref(), Some("u32"));
+        for von in &varianten {
+            for nach in &varianten {
+                p.ersetzen("src/typen.rs", von);
+                p.ersetzen("src/typen.rs", nach);
+                assert_eq!(stand(&p), stand(&Projekt::neu(&texte(nach))), "{von}\n→\n{nach}");
+            }
+        }
     }
 
     #[test]

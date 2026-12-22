@@ -57,12 +57,13 @@ fn werkzeuge() -> Value {
         },
         {
             "name": "rust_explain",
-            "description": "Explain in German what Rust code does at a line or line range, using a built-in Rust knowledge base (methods matched to the certain type). Use it instead of reading docs.",
+            "description": "Explain in German (or English with english=true) what Rust code does at a line or line range, using a built-in Rust knowledge base (methods matched to the certain type). Use it instead of reading docs.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "file": {"type": "string", "description": "Absolute path of the .rs file"},
-                    "lines": {"type": ["string", "integer"], "description": "A line like \"12\" or a range like \"10-20\""}
+                    "lines": {"type": ["string", "integer"], "description": "A line like \"12\" or a range like \"10-20\""},
+                    "english": {"type": "boolean", "description": "Explain in English instead of German"}
                 },
                 "required": ["file", "lines"]
             }
@@ -83,11 +84,9 @@ fn aufruf(name: &str, a: &Value) -> Value {
         "rust_explain" => vec!["--erklaer".into(), format!("{}:{}", text(a, "file"), text(a, "lines"))],
         _ => return fehler(format!("unknown tool: {name}")),
     };
-    if name == "rust_check" {
-        for (k, flag) in [("fix", "--fix"), ("english", "--en")] {
-            if a[k].as_bool() == Some(true) {
-                args.push(flag.into());
-            }
+    for (k, flag) in [("fix", "--fix"), ("english", "--en")] {
+        if a[k].as_bool() == Some(true) && (k != "fix" || name == "rust_check") {
+            args.push(flag.into());
         }
     }
     let exe = match std::env::current_exe() {
