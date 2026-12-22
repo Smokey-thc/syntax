@@ -112,6 +112,7 @@ h2 { color: var(--strong); font-size: clamp(28px, 3.4vw, 38px); line-height: 1.1
 .download { text-align: center; background: var(--panel); border: 1px solid var(--line); border-radius: 24px; padding: 56px 24px; }
 .download img { width: 64px; height: 64px; }
 .download .intro { margin: 0 auto 28px; }
+.download .klein { margin: 20px auto 0; max-width: 560px; color: var(--dim); font-size: 14px; }
 .reqs { color: var(--dim); font-size: 14px; margin-top: 18px; }
 
 .langs { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; }
@@ -155,10 +156,9 @@ footer .wrap { display: flex; justify-content: space-between; gap: 16px; flex-wr
       <a href="#funktionen">Funktionen</a>
       <a href="#fehler">Fehler finden</a>
       <a href="#sprachen">Sprachen</a>
-      <a href="#download">Bald</a>
       <a href="en/" hreflang="en" lang="en" class="sprache">English</a>
     </div>
-    <a class="btn btn-main" href="#download">Bald verfügbar</a>
+    <a class="btn btn-main" href="#download">Herunterladen</a>
   </nav>
   <div class="tabs wrap" aria-label="Kategorien">
     <a href="#fehler">Fehler</a>
@@ -166,7 +166,6 @@ footer .wrap { display: flex; justify-content: space-between; gap: 16px; flex-wr
     <a href="#analysierer">Analysierer</a>
     <a href="#sprachen">Sprachen</a>
     <a href="#ki">Für KI</a>
-    <a href="#download">Download</a>
   </div>
 </header>
 
@@ -180,7 +179,7 @@ footer .wrap { display: flex; justify-content: space-between; gap: 16px; flex-wr
         <a class="btn btn-main" href="#funktionen">Funktionen ansehen</a>
         <a class="btn btn-ghost" href="#analysierer">Analysierer</a>
       </div>
-      <p class="small">Noch in Entwicklung · bald für Windows</p>
+      <p class="small">Frühe Version · für Windows</p>
     </div>
 
     <div class="window" role="img" aria-label="Syntax-Editor mit einer rot markierten Fehlerzeile und einem grauen Erklär-Hinweis">
@@ -358,10 +357,11 @@ gemeldeten Zeilen und starte syntax-check erneut, bis
     <div class="wrap">
       <div class="download">
         <img src="favicon.svg" alt="">
-        <h2>Syntax ist bald da.</h2>
-        <p class="intro">Wir bauen gerade noch daran. Sobald Syntax fertig ist, kannst du es hier für Windows laden.</p>
-        <span class="btn btn-ghost" aria-disabled="true">Bald verfügbar</span>
-              </div>
+        <h2>Syntax für Windows</h2>
+        <p class="intro">Ein Installer für beides: den Editor und <code>syntax-check</code> für Terminal und KI. Ohne Admin-Rechte, für Windows 10 und 11.</p>
+        <a class="btn btn-main" href="Syntax-Setup.exe" download>Syntax 0.1.0 laden (9 MB)</a>
+        <p class="klein">Für die Fehlerprüfung brauchst du <a href="https://rustup.rs">Rust</a>. Der Installer ist noch nicht signiert, darum warnt Windows beim Start: „Weitere Informationen“, dann „Trotzdem ausführen“. Nichtkommerzielle Nutzung ist kostenlos, Verkaufen ist nicht erlaubt.</p>
+      </div>
     </div>
   </section>
 </main>

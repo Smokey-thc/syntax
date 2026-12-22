@@ -112,6 +112,7 @@ h2 { color: var(--strong); font-size: clamp(28px, 3.4vw, 38px); line-height: 1.1
 .download { text-align: center; background: var(--panel); border: 1px solid var(--line); border-radius: 24px; padding: 56px 24px; }
 .download img { width: 64px; height: 64px; }
 .download .intro { margin: 0 auto 28px; }
+.download .klein { margin: 20px auto 0; max-width: 560px; color: var(--dim); font-size: 14px; }
 .reqs { color: var(--dim); font-size: 14px; margin-top: 18px; }
 
 .langs { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; }
@@ -155,10 +156,9 @@ footer .wrap { display: flex; justify-content: space-between; gap: 16px; flex-wr
       <a href="#funktionen">Features</a>
       <a href="#fehler">Find mistakes</a>
       <a href="#sprachen">Languages</a>
-      <a href="#download">Soon</a>
       <a href="../" hreflang="de" lang="de" class="sprache">Deutsch</a>
     </div>
-    <a class="btn btn-main" href="#download">Coming soon</a>
+    <a class="btn btn-main" href="#download">Download</a>
   </nav>
   <div class="tabs wrap" aria-label="Categories">
     <a href="#fehler">Mistakes</a>
@@ -166,7 +166,6 @@ footer .wrap { display: flex; justify-content: space-between; gap: 16px; flex-wr
     <a href="#analysierer">Analyzer</a>
     <a href="#sprachen">Languages</a>
     <a href="#ki">For AI</a>
-    <a href="#download">Download</a>
   </div>
 </header>
 
@@ -180,7 +179,7 @@ footer .wrap { display: flex; justify-content: space-between; gap: 16px; flex-wr
         <a class="btn btn-main" href="#funktionen">See features</a>
         <a class="btn btn-ghost" href="#analysierer">Analyzer</a>
       </div>
-      <p class="small">Still in development · coming soon for Windows</p>
+      <p class="small">Early version · for Windows</p>
     </div>
 
     <div class="window" role="img" aria-label="Syntax editor with a line marked red and a grey explanation hint">
@@ -356,10 +355,11 @@ until "No problems." appears.</pre>
     <div class="wrap">
       <div class="download">
         <img src="../favicon.svg" alt="">
-        <h2>Syntax is coming soon.</h2>
-        <p class="intro">We are still building it. As soon as Syntax is ready, you can download it here for Windows.</p>
-        <span class="btn btn-ghost" aria-disabled="true">Coming soon</span>
-              </div>
+        <h2>Syntax for Windows</h2>
+        <p class="intro">One installer for both: the editor and <code>syntax-check</code> for terminal and AI. No admin rights needed, for Windows 10 and 11.</p>
+        <a class="btn btn-main" href="../Syntax-Setup.exe" download>Get Syntax 0.1.0 (9 MB)</a>
+        <p class="klein">Error checking needs <a href="https://rustup.rs">Rust</a>. The installer is not signed yet, so Windows warns you at start: choose “More info”, then “Run anyway”. Free for noncommercial use, selling is not allowed.</p>
+      </div>
     </div>
   </section>
 </main>
