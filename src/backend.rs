@@ -1,6 +1,6 @@
 //! Alles, was Syntax mit der Platte, Git, Cargo und der Shell macht. Hier ist kein egui drin.
 
-use std::io::{BufRead, BufReader, Read};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -96,6 +96,8 @@ pub fn command(prog: &str) -> Command {
 const SKIP_DIRS: &[&str] = &[".git", "target", "node_modules"];
 const MAX_FILE: u64 = 2 * 1024 * 1024;
 const MAX_FILES: usize = 10_000;
+/// Endung der Zwischendatei beim Speichern
+const TMP: &str = ".syntax-tmp";
 
 /// Alle Textdateien unter `root`: (Pfad relativ mit '/', Inhalt mit '\n', hatte '\r\n').
 pub fn load_folder(root: &Path) -> Vec<(String, String, bool)> {
@@ -122,7 +124,7 @@ fn scan(root: &Path) -> Vec<(PathBuf, std::time::SystemTime)> {
                 }
                 continue;
             }
-            if meta.len() > MAX_FILE || out.len() >= MAX_FILES {
+            if meta.len() > MAX_FILE || e.file_name().to_string_lossy().ends_with(TMP) || out.len() >= MAX_FILES {
                 continue;
             }
             out.push((path, meta.modified().unwrap_or(std::time::UNIX_EPOCH)));
@@ -183,13 +185,55 @@ fn rel_path(root: &Path, path: &Path) -> String {
     path.strip_prefix(root).unwrap_or(path).to_string_lossy().replace('\\', "/")
 }
 
+/// Speichert absturzsicher: erst alles in eine Zwischendatei, dann in einem Schritt tauschen.
+/// Geht etwas schief, ist die alte Datei noch ganz.
 pub fn save(root: &Path, rel: &str, text: &str, crlf: bool) -> std::io::Result<()> {
     let path = root.join(rel);
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
+    let path = path.canonicalize().unwrap_or(path); // bei einer Verknüpfung das Ziel ersetzen, nicht die Verknüpfung
+    if std::fs::metadata(&path).is_ok_and(|m| m.permissions().readonly()) {
+        return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "schreibgeschützt"));
+    }
     let text = if crlf { text.replace('\n', "\r\n") } else { text.to_owned() };
-    std::fs::write(path, text)
+    let mut tmp = path.clone().into_os_string();
+    tmp.push(TMP);
+    let schreiben = || {
+        let mut f = std::fs::File::create(&tmp)?;
+        f.write_all(text.as_bytes())?;
+        f.sync_all()?;
+        drop(f);
+        // Virenscanner halten Dateien unter Windows manchmal kurz fest
+        for _ in 0..5 {
+            if std::fs::rename(&tmp, &path).is_ok() {
+                return Ok(());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(40));
+        }
+        std::fs::rename(&tmp, &path)
+    };
+    schreiben().inspect_err(|_| {
+        let _ = std::fs::remove_file(&tmp);
+    })
+}
+
+/// Legt eine leere Datei an; gibt es sie schon (auch als Bild oder zu groß zum Laden), kommt `AlreadyExists`.
+pub fn anlegen(root: &Path, rel: &str) -> std::io::Result<()> {
+    let path = root.join(rel);
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    std::fs::File::create_new(path).map(|_| ())
+}
+
+/// Benennt um, ohne eine andere Datei zu überschreiben. Nur groß/klein ändern geht: das ist dieselbe Datei.
+pub fn umbenennen(root: &Path, alt: &str, neu: &str) -> std::io::Result<()> {
+    let (alt, neu) = (root.join(alt), root.join(neu));
+    if std::fs::symlink_metadata(&neu).is_ok() && alt.canonicalize()? != neu.canonicalize()? {
+        return Err(std::io::ErrorKind::AlreadyExists.into());
+    }
+    std::fs::rename(alt, neu)
 }
 
 // ───────────────────────── Suche ─────────────────────────
@@ -576,6 +620,31 @@ mod tests {
                 ("x.rs".into(), 'M', true),
             ]
         );
+    }
+
+    #[test]
+    fn nichts_ueberschreiben() {
+        let dir = std::env::temp_dir().join(format!("syntax-datei-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let schon_da = |r: std::io::Result<()>| r.unwrap_err().kind() == std::io::ErrorKind::AlreadyExists;
+        std::fs::write(dir.join("logo.png"), [0, 159, 146]).unwrap();
+        assert!(schon_da(anlegen(&dir, "logo.png")));
+        anlegen(&dir, "neu/a.rs").unwrap();
+        assert!(schon_da(umbenennen(&dir, "neu/a.rs", "logo.png")));
+        assert_eq!(std::fs::read(dir.join("logo.png")).unwrap(), [0, 159, 146], "Bild unberührt");
+        umbenennen(&dir, "neu/a.rs", "neu/A.rs").unwrap();
+        umbenennen(&dir, "neu/A.rs", "b.rs").unwrap();
+
+        save(&dir, "b.rs", "eins\nzwei\n", true).unwrap();
+        save(&dir, "b.rs", "drei\n", true).unwrap();
+        assert_eq!(std::fs::read(dir.join("b.rs")).unwrap(), b"drei\r\n");
+        // Tauschen geht nicht (Ziel ist ein Ordner): Fehler, und keine Zwischendatei bleibt liegen
+        assert!(save(&dir, "neu", "x", false).is_err());
+        assert!(!dir.join(format!("b.rs{TMP}")).exists() && !dir.join(format!("neu{TMP}")).exists());
+        // Rest von einem Absturz taucht nicht im Dateibaum auf
+        std::fs::write(dir.join(format!("b.rs{TMP}")), "halb").unwrap();
+        assert_eq!(load_folder(&dir).iter().map(|f| f.0.as_str()).collect::<Vec<_>>(), ["b.rs"]);
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

@@ -390,6 +390,51 @@ pub fn wort_erklaerung(w: &crate::analyse::Wissen, datei: &str, zeichen: usize) 
     Some((zeile_nr, format!("{}: {}", h.code, h.text)))
 }
 
+/// Ersetzt den Namen `alt` im Code durch `neu`. Kommentare und Strings bleiben, außer `{alt}` in Makros
+/// wie `println!("{alt}")`: das ist die Variable selbst.
+pub fn umbenennen(text: &str, alt: &str, neu: &str) -> String {
+    let platzhalter = Regex::new(&format!(r"\{{\{{|\{{{0}([:}}])|(\{{\w*:[^{{}}]*?)\b{0}\$", regex::escape(alt))).unwrap();
+    let toks = verstehen::lexen(text);
+    let mut out = String::with_capacity(text.len());
+    let mut at = 0;
+    let mut klammern: Vec<bool> = Vec::new(); // offene Klammern: gehört sie zu einem Makro?
+    for (i, t) in toks.iter().enumerate() {
+        let wort = &text[t.von..t.bis];
+        let ersatz = match t.art {
+            verstehen::Art::Wort if wort == alt => neu.to_owned(),
+            verstehen::Art::Text if klammern.last() == Some(&true) => {
+                let mut s = wort.to_owned();
+                // `{:a$.a$}` hat zwei Treffer in einem Platzhalter, darum bis sich nichts mehr ändert
+                loop {
+                    let n = platzhalter.replace_all(&s, |c: &regex::Captures| match (c.get(1), c.get(2)) {
+                        (Some(ende), _) => format!("{{{neu}{}", ende.as_str()),
+                        (_, Some(davor)) => format!("{}{neu}$", davor.as_str()),
+                        _ => c[0].to_owned(),
+                    });
+                    if alt == neu || n == s {
+                        break s;
+                    }
+                    s = n.into_owned();
+                }
+            }
+            _ => {
+                match wort {
+                    "(" | "[" | "{" => klammern.push(i > 1 && &text[toks[i - 1].von..toks[i - 1].bis] == "!" && toks[i - 2].art == verstehen::Art::Wort),
+                    ")" | "]" | "}" => {
+                        klammern.pop();
+                    }
+                    _ => {}
+                }
+                continue;
+            }
+        };
+        out.push_str(&text[at..t.von]);
+        out.push_str(&ersatz);
+        at = t.bis;
+    }
+    out + &text[at..]
+}
+
 /// Typ unter der Maus (Zeichen `zeichen` in `datei`), so sicher wie die Regeln: sonst None.
 /// Die anderen Dateien kommen von der Platte; neu gelesen wird, wenn sich die offene Datei ändert.
 pub fn typ_hover(root: &std::path::Path, pfad: &str, datei: &str, zeichen: usize) -> Option<String> {
@@ -756,6 +801,17 @@ mod tests {
         // unsichere Zahl oder Zahl nur als Element: kein Zahlen-Text
         assert!(kandidaten("{Ganzzahl}").iter().all(|k| !["i32", "u8", "usize"].contains(&k.as_str())));
         assert!(kandidaten("Vec<u8>").iter().all(|k| k != "u8"));
+    }
+
+    #[test]
+    fn umbenennen_nur_im_code() {
+        let u = |t: &str| umbenennen(t, "Name", "name");
+        assert_eq!(u("let Name = 5; // Name\n/* Name */ f(Name, Namen, \"Name\");"), "let name = 5; // Name\n/* Name */ f(name, Namen, \"Name\");");
+        assert_eq!(u(r##"let a = r#"Name "{Name}"#; f("{Name}");"##), r##"let a = r#"Name "{Name}"#; f("{Name}");"##);
+        assert_eq!(u(r#"println!("Name {Name} {Name:?} {{Name}} {Namen}", Name);"#), r#"println!("Name {name} {name:?} {{Name}} {Namen}", name);"#);
+        assert_eq!(u(r#"println!("{:>Name$.Name$} {x:Name$}", 1);"#), r#"println!("{:>name$.name$} {x:name$}", 1);"#);
+        // Funktion im Makro ist kein Format-Text
+        assert_eq!(u(r#"vec![f("{Name}")]"#), r#"vec![f("{Name}")]"#);
     }
 
     #[test]

@@ -270,6 +270,7 @@ enum PanelTab {
 enum Action {
     NewFile,
     OpenFolder,
+    CloseFolder,
     Save,
     CloseTab,
     Run,
@@ -400,7 +401,8 @@ const EN: &[(&str, &str)] = &[
     ("Hervorhebung und Formatieren", "Highlighting and formatting"), ("Mehr Schemas aus der Community", "More themes from the community"),
     ("Noch keine Dateien", "No files yet"), ("Ordner öffnen", "Open folder"), ("Neue Datei", "New file"), ("name  (wird .rs)", "name  (becomes .rs)"),
     ("Das ist kein gültiger Dateiname", "That is not a valid file name"), ("Den Namen gibt's hier schon", "That name already exists"),
-    ("Konnte nicht angelegt werden", "Could not be created"), ("Hinweise im Code", "Hints in code"),
+    ("Konnte nicht angelegt werden", "Could not be created"), ("gibt es im Ordner schon, erst umbenennen", "already exists in the folder, rename it first"),
+    ("Projekt schließen", "Close project"), ("Anderes Projekt öffnen (Strg+O)", "Open another project (Ctrl+O)"), ("Hinweise im Code", "Hints in code"),
     ("Erklärungen stehen grau hinter der Zeile und landen nie in der Datei.", "Explanations appear in grey after the line and never go into the file."),
     ("Rust-Datenbank nicht gefunden:", "Rust database not found:"), ("Ordner in Einstellungen › Analyse ändern.", "Change the folder in Settings › Analysis."),
     ("Öffne eine Datei und klick in eine Zeile.", "Open a file and click a line."), ("Zeile", "Line"), ("Zeilen", "Lines"),
@@ -424,6 +426,7 @@ const EN: &[(&str, &str)] = &[
 const COMMANDS: &[(&str, Action)] = &[
     ("Datei: Neue Datei", Action::NewFile),
     ("Datei: Ordner öffnen …", Action::OpenFolder),
+    ("Datei: Projekt schließen", Action::CloseFolder),
     ("Datei: Speichern", Action::Save),
     ("Datei: Editor schließen", Action::CloseTab),
     ("Gehe zu: Datei …", Action::QuickOpen),
@@ -597,7 +600,7 @@ struct App {
     find_err: bool,
     find_last: (String, [bool; 3]),
     select_to: Option<Range<usize>>, // Treffer, der im Editor markiert werden soll
-    quit_dialog: bool,
+    quit_dialog: Option<Action>, // fragt nach ungespeicherten Dateien, danach kommt diese Aktion
     quitting: bool,
 }
 
@@ -681,7 +684,7 @@ impl Default for App {
             find_err: false,
             find_last: (String::new(), [false; 3]),
             select_to: None,
-            quit_dialog: false,
+            quit_dialog: None,
             quitting: false,
         }
     }
@@ -734,7 +737,10 @@ impl App {
             }
             Action::StartRename(i) => self.start_rename(i),
             Action::AskDelete(i) => self.confirm_delete = Some(i),
+            // ungespeicherte Dateien: erst fragen, danach geht es mit derselben Aktion weiter
+            Action::OpenFolder | Action::CloseFolder if self.files.iter().any(File::dirty) => self.quit_dialog = Some(a),
             Action::OpenFolder => self.pick_folder(ctx),
+            Action::CloseFolder => self.close_folder(ctx),
             Action::Save => {
                 if let Some(i) = self.active {
                     if self.save_file(ctx, i) {
@@ -878,7 +884,7 @@ impl App {
                     let mut real = false;
                     for (path, text, crlf) in list {
                         match self.files.iter_mut().find(|f| f.path == path) {
-                            Some(f) if f.saved == text => {} // eigenes Speichern oder nichts Neues
+                            Some(f) if f.saved == text => f.on_disk = true, // eigenes Speichern oder nichts Neues
                             Some(f) if f.text == f.saved => {
                                 f.text = text.clone();
                                 f.saved = text;
@@ -888,6 +894,7 @@ impl App {
                             }
                             Some(f) => {
                                 // Hier ungespeicherte Änderungen: nicht überschreiben, nur Bescheid sagen
+                                f.on_disk = true;
                                 let msg = format!("{}: {}", f.name(), tr("wurde außerhalb geändert, deine Änderungen sind noch nicht gespeichert"));
                                 self.notify(ctx, &msg);
                             }
@@ -955,10 +962,6 @@ impl App {
     }
 
     fn pick_folder(&mut self, ctx: &egui::Context) {
-        if self.files.iter().any(File::dirty) {
-            self.notify(ctx, "Erst speichern, sonst gehen Änderungen verloren");
-            return;
-        }
         if let Some(dir) = rfd::FileDialog::new().set_title("Ordner öffnen").pick_folder() {
             self.open_folder(ctx, dir);
         }
@@ -969,17 +972,11 @@ impl App {
             self.notify(ctx, &format!("Ordner nicht gefunden: {}", dir.display()));
             return;
         }
+        self.projekt_leeren();
         self.files = backend::load_folder(&dir)
             .into_iter()
             .map(|(path, text, crlf)| File { saved: text.clone(), path, text, crlf, on_disk: true })
             .collect();
-        self.tabs.clear();
-        self.active = None;
-        self.open_dirs.clear();
-        self.rename = None;
-        self.confirm_delete = None;
-        self.problems.clear();
-        self.output.clear();
         let name = dir.file_name().map_or_else(|| dir.display().to_string(), |n| n.to_string_lossy().into_owned());
         ctx.send_viewport_cmd(ViewportCommand::Title(format!("{name} – {APP_NAME}")));
         self.term_cwd = Some(dir.clone());
@@ -988,6 +985,49 @@ impl App {
         self.refresh_git();
         self.start_check();
         self.notify(ctx, &format!("{name}: {} Dateien geladen", self.files.len()));
+    }
+
+    /// Schließt das Projekt; Syntax bleibt offen und ist wieder leer.
+    fn close_folder(&mut self, ctx: &egui::Context) {
+        self.projekt_leeren();
+        ctx.send_viewport_cmd(ViewportCommand::Title(APP_NAME.to_owned()));
+    }
+
+    /// Alles vergessen, was zum offenen Projekt gehört.
+    fn projekt_leeren(&mut self) {
+        if let Some(alive) = self.watch_alive.take() {
+            alive.store(false, std::sync::atomic::Ordering::Relaxed);
+        }
+        if let Some(pid) = self.term_pid.take() {
+            backend::kill_tree(pid); // z. B. cargo run vom alten Projekt
+        }
+        // Neuer Kanal: was Wächter und cargo vom alten Projekt noch schicken, kommt nicht mehr an
+        (self.tx, self.rx) = channel();
+        self.checking = false;
+        self.check_again = false;
+        self.check_texte.clear();
+        self.geprueft.clear();
+        self.rueckweg.clear();
+        self.root = None;
+        self.term_cwd = None;
+        self.git_ok = false;
+        self.files.clear();
+        self.tabs.clear();
+        self.active = None;
+        self.open_dirs.clear();
+        self.creating = None;
+        self.rename = None;
+        self.confirm_delete = None;
+        self.fix_req = None;
+        self.jump_to = None;
+        self.select_to = None;
+        self.find = None;
+        self.find_hits.clear();
+        self.changes.clear();
+        self.commit_msg.clear();
+        self.problems.clear();
+        self.output.clear();
+        self.term_lines.clear();
     }
 
     /// Schreibt eine Datei auf die Platte. Ohne geöffneten Ordner wird erst einer gewählt.
@@ -1002,6 +1042,18 @@ impl App {
         }
         let root = self.root.clone().unwrap_or_default();
         let f = &self.files[i];
+        // Für Syntax neu: nicht über eine Datei schreiben, die dort schon liegt
+        if !f.on_disk {
+            if let Err(e) = backend::anlegen(&root, &f.path) {
+                let msg = if e.kind() == std::io::ErrorKind::AlreadyExists {
+                    format!("{}: {}", f.path, tr("gibt es im Ordner schon, erst umbenennen"))
+                } else {
+                    format!("{} konnte nicht gespeichert werden: {e}", f.name())
+                };
+                self.notify(ctx, &msg);
+                return false;
+            }
+        }
         match backend::save(&root, &f.path, &f.text, f.crlf) {
             Ok(()) => {
                 let f = &mut self.files[i];
@@ -1166,16 +1218,14 @@ impl App {
         }
         if !self.quitting && self.files.iter().any(File::dirty) {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
-            self.quit_dialog = true;
+            self.quit_dialog = Some(Action::Quit);
         } else if let Some(pid) = self.term_pid.take() {
             backend::kill_tree(pid); // sonst läuft z. B. cargo run nach dem Beenden weiter
         }
     }
 
     fn quit_dialog_ui(&mut self, ctx: &egui::Context) {
-        if !self.quit_dialog {
-            return;
-        }
+        let Some(danach) = self.quit_dialog else { return };
         let t = self.theme;
         let n = self.files.iter().filter(|f| f.dirty()).count();
         let mut quit = false;
@@ -1184,29 +1234,37 @@ impl App {
             let title = if n == 1 { "1 Datei ist nicht gespeichert".to_owned() } else { format!("{n} Dateien sind nicht gespeichert") };
             ui.label(RichText::new(title).size(17.0).color(t.strong));
             ui.add_space(4.0);
-            ui.label("Vor dem Beenden speichern?");
+            ui.label(if danach == Action::Quit { "Vor dem Beenden speichern?" } else { "Vorher speichern?" });
             ui.add_space(12.0);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let save = egui::Button::new(RichText::new("Speichern").color(t.on_accent)).fill(t.accent);
                 if ui.add(save).clicked() {
                     quit = self.save_all(ctx);
-                    self.quit_dialog = quit;
+                    if !quit {
+                        self.quit_dialog = None;
+                    }
                 }
                 if ui.button("Nicht speichern").clicked() {
                     quit = true;
                 }
                 if ui.button("Abbrechen").clicked() {
-                    self.quit_dialog = false;
+                    self.quit_dialog = None;
                 }
             });
         });
         if modal.should_close() {
-            self.quit_dialog = false;
+            self.quit_dialog = None;
         }
         if quit {
-            self.quitting = true;
-            self.quit_dialog = false;
-            ctx.send_viewport_cmd(ViewportCommand::Close);
+            self.quit_dialog = None;
+            match danach {
+                Action::OpenFolder => self.pick_folder(ctx),
+                Action::CloseFolder => self.close_folder(ctx),
+                _ => {
+                    self.quitting = true;
+                    ctx.send_viewport_cmd(ViewportCommand::Close);
+                }
+            }
         }
     }
 
@@ -1240,8 +1298,9 @@ impl App {
         }
         let mut file = File::new(&path, "");
         if let Some(root) = &self.root {
-            if let Err(e) = backend::save(root, &path, "", false) {
-                self.notify(ctx, &format!("{}: {e}", tr("Konnte nicht angelegt werden")));
+            if let Err(e) = backend::anlegen(root, &path) {
+                let msg = if e.kind() == std::io::ErrorKind::AlreadyExists { tr("Den Namen gibt's hier schon").to_owned() } else { format!("{}: {e}", tr("Konnte nicht angelegt werden")) };
+                self.notify(ctx, &msg);
                 return;
             }
             file.on_disk = true;
@@ -1259,7 +1318,7 @@ impl App {
         let (stem, ending) = path.split_at(dot);
         let mut result = path.to_owned();
         let mut n = 2;
-        while self.files.iter().any(|f| f.path == result) {
+        while self.files.iter().any(|f| f.path == result) || self.root.as_ref().is_some_and(|r| r.join(&result).exists()) {
             result = format!("{stem}-{n}{ending}");
             n += 1;
         }
@@ -1292,8 +1351,9 @@ impl App {
             self.notify(ctx, "Den Namen gibt's hier schon");
         } else {
             if let (Some(root), true) = (self.root.clone(), self.files[i].on_disk) {
-                if let Err(e) = std::fs::rename(root.join(&old), root.join(&new)) {
-                    self.notify(ctx, &format!("Umbenennen fehlgeschlagen: {e}"));
+                if let Err(e) = backend::umbenennen(&root, &old, &new) {
+                    let msg = if e.kind() == std::io::ErrorKind::AlreadyExists { tr("Den Namen gibt's hier schon").to_owned() } else { format!("Umbenennen fehlgeschlagen: {e}") };
+                    self.notify(ctx, &msg);
                     return;
                 }
             }
@@ -1651,6 +1711,14 @@ impl App {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.add_space(8.0);
                         let s = vec2(24.0, 24.0);
+                        if self.root.is_some() {
+                            if icon_button(ui, ic::FOLDER_MINUS, 16.0, s, tr("Projekt schließen"), &t, None).clicked() {
+                                *act = Some(Action::CloseFolder);
+                            }
+                            if icon_button(ui, ic::FOLDER_OPEN, 16.0, s, tr("Anderes Projekt öffnen (Strg+O)"), &t, None).clicked() {
+                                *act = Some(Action::OpenFolder);
+                            }
+                        }
                         if icon_button(ui, ic::ARROWS_IN_LINE_VERTICAL, 16.0, s, "Ordner einklappen", &t, None).clicked() {
                             self.open_dirs.clear();
                         }
@@ -3313,7 +3381,10 @@ fn theme_card(p: &egui::Painter, r: Rect, th: &Theme, name: &str, on: bool, hove
 }
 
 /// Ersetzt `old` als ganzes Wort überall im Text durch `new`.
-// shortcut: benennt auch gleichnamige Wörter in Strings/Kommentaren und nur in dieser Datei um; für pub-Funktionen über Dateien hinweg bräuchte es einen echten Rename
+// shortcut: nur in dieser Datei; für pub-Funktionen über Dateien hinweg bräuchte es einen echten Rename
+#[cfg(neu)]
+use neu::umbenennen as rename_word;
+#[cfg(not(neu))]
 fn rename_word(text: &str, old: &str, new: &str) -> String {
     let Ok(hits) = backend::find_matches(text, old, true, true, false) else { return text.to_owned() };
     let mut out = String::with_capacity(text.len());
@@ -3653,6 +3724,37 @@ mod tests {
         assert_eq!(back.len(), keys.len());
         assert!(back.iter().zip(&keys).all(|(a, b)| a.0 == b.0 && a.1 == b.1));
         assert_eq!(key_text(&keys[0].1), "Strg+Umschalt+P");
+    }
+
+    #[test]
+    fn projekt_schliessen_und_wechseln() {
+        let dir = std::env::temp_dir().join(format!("syntax-projekt-{}", std::process::id()));
+        for p in ["a", "b"] {
+            backend::save(&dir, &format!("{p}/{p}.rs"), p, false).unwrap();
+        }
+        let ctx = egui::Context::default();
+        let mut app = App::default();
+        app.open_folder(&ctx, dir.join("a"));
+        app.open(0);
+        let alt = app.tx.clone();
+        app.run_action(&ctx, Action::CloseFolder);
+        assert!(app.root.is_none() && app.files.is_empty() && app.tabs.is_empty() && app.active.is_none() && app.watch_alive.is_none());
+        assert!(alt.send(Msg::Changed(Vec::new())).is_err(), "Nachrichten vom alten Projekt kommen nicht mehr an");
+
+        app.open_folder(&ctx, dir.join("b"));
+        assert_eq!(app.files.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(), ["b.rs"]);
+        // ungespeichert: erst fragen, nichts wegwerfen
+        app.files[0].text = "neu".into();
+        app.run_action(&ctx, Action::CloseFolder);
+        assert!(app.quit_dialog == Some(Action::CloseFolder) && app.files[0].text == "neu");
+
+        // im Speicher angelegt, auf der Platte gibt es den Namen schon: nicht überschreiben
+        std::fs::write(dir.join("b/da.rs"), "wichtig").unwrap();
+        app.files.push(File::new("da.rs", "leer"));
+        assert!(!app.save_file(&ctx, 1));
+        assert_eq!(std::fs::read_to_string(dir.join("b/da.rs")).unwrap(), "wichtig");
+        app.close_folder(&ctx);
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
