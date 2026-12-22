@@ -2,7 +2,6 @@
 //! Jedes Werkzeug startet die eigene .exe mit den normalen Argumenten, so gibt es nur eine Logik.
 use serde_json::{json, Value};
 use std::io::{BufRead, Write};
-use std::process::Command;
 
 pub fn server() {
     let stdin = std::io::stdin();
@@ -63,7 +62,7 @@ fn werkzeuge() -> Value {
                 "type": "object",
                 "properties": {
                     "file": {"type": "string", "description": "Absolute path of the .rs file"},
-                    "lines": {"type": "string", "description": "A line like \"12\" or a range like \"10-20\""}
+                    "lines": {"type": ["string", "integer"], "description": "A line like \"12\" or a range like \"10-20\""}
                 },
                 "required": ["file", "lines"]
             }
@@ -72,7 +71,8 @@ fn werkzeuge() -> Value {
 }
 
 fn aufruf(name: &str, a: &Value) -> Value {
-    let text = |a: &Value, k: &str| a[k].as_str().unwrap_or("").to_owned();
+    // KIs schicken die Zeile gern als Zahl statt als Text
+    let text = |a: &Value, k: &str| a[k].as_str().map(str::to_owned).or_else(|| a[k].as_u64().map(|n| n.to_string())).unwrap_or_default();
     // Pfad darf nicht leer sein oder wie ein Schalter aussehen, sonst würde er als Option gelesen
     let pfad = text(a, if name == "rust_explain" { "file" } else { "folder" });
     if pfad.is_empty() || pfad.starts_with('-') {
@@ -94,7 +94,7 @@ fn aufruf(name: &str, a: &Value) -> Value {
         Ok(e) => e,
         Err(e) => return fehler(e.to_string()),
     };
-    match Command::new(exe).args(&args).output() {
+    match crate::backend::command(&exe.to_string_lossy()).args(&args).output() {
         // Exit 0/1 = Ergebnis (1 heißt nur: Fehler im geprüften Code), 2 = Prüfen ging nicht
         Ok(o) => {
             let mut s = String::from_utf8_lossy(&o.stdout).into_owned();
