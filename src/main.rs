@@ -15,6 +15,7 @@ mod analyse;
 mod backend;
 #[cfg(neu)]
 mod neu;
+mod update;
 use backend::{Msg, Problem};
 
 const APP_NAME: &str = "Syntax";
@@ -39,6 +40,9 @@ fn main() -> eframe::Result {
             apply_fonts(&cc.egui_ctx, &app.code_font, &app.ui_font);
             let ctx = cc.egui_ctx.clone();
             app.wake = std::sync::Arc::new(move || ctx.request_repaint());
+            if app.update_beim_start {
+                app.update.suchen(true, app.wake.clone());
+            }
             // syntax.exe <Ordner> öffnet den Ordner direkt
             if let Some(dir) = std::env::args().nth(1) {
                 app.open_folder(&cc.egui_ctx, PathBuf::from(dir));
@@ -295,6 +299,8 @@ enum Action {
     FixAll,
     GitPush,
     GitPull,
+    CheckUpdate,
+    InstallUpdate,
     Quit,
 }
 
@@ -402,6 +408,9 @@ const EN: &[(&str, &str)] = &[
     ("Noch keine Dateien", "No files yet"), ("Ordner öffnen", "Open folder"), ("Neue Datei", "New file"), ("name  (wird .rs)", "name  (becomes .rs)"),
     ("Das ist kein gültiger Dateiname", "That is not a valid file name"), ("Den Namen gibt's hier schon", "That name already exists"),
     ("Konnte nicht angelegt werden", "Could not be created"), ("gibt es im Ordner schon, erst umbenennen", "already exists in the folder, rename it first"),
+    ("Update auf", "Update to"), ("Lädt das Update und startet Syntax mit deinem Projekt neu", "Downloads the update and restarts Syntax with your project"),
+    ("Update wird geladen …", "Downloading update …"), ("Update fehlgeschlagen", "Update failed"), ("Syntax ist aktuell", "Syntax is up to date"),
+    ("Beim Start nach Updates suchen", "Check for updates at start"), ("Fragt nur syntax-editor.app nach der neuesten Version", "Only asks syntax-editor.app for the latest version"),
     ("Projekt schließen", "Close project"), ("Anderes Projekt öffnen (Strg+O)", "Open another project (Ctrl+O)"), ("Hinweise im Code", "Hints in code"),
     ("Erklärungen stehen grau hinter der Zeile und landen nie in der Datei.", "Explanations appear in grey after the line and never go into the file."),
     ("Rust-Datenbank nicht gefunden:", "Rust database not found:"), ("Ordner in Einstellungen › Analyse ändern.", "Change the folder in Settings › Analysis."),
@@ -450,6 +459,7 @@ const COMMANDS: &[(&str, Action)] = &[
     ("Einstellungen: Hell/Dunkel wechseln", Action::ToggleTheme),
     ("Editor: Schrift vergrößern", Action::FontBigger),
     ("Editor: Schrift verkleinern", Action::FontSmaller),
+    ("Anwendung: Nach Updates suchen", Action::CheckUpdate),
     ("Anwendung: Beenden", Action::Quit),
 ];
 
@@ -602,6 +612,9 @@ struct App {
     select_to: Option<Range<usize>>, // Treffer, der im Editor markiert werden soll
     quit_dialog: Option<Action>, // fragt nach ungespeicherten Dateien, danach kommt diese Aktion
     quitting: bool,
+    update: update::Update,
+    update_beim_start: bool,
+    update_setup: Option<PathBuf>, // geprüfter Installer: startet, sobald Syntax zugeht
 }
 
 impl Default for App {
@@ -686,6 +699,9 @@ impl Default for App {
             select_to: None,
             quit_dialog: None,
             quitting: false,
+            update: update::Update::default(),
+            update_beim_start: true,
+            update_setup: None,
         }
     }
 }
@@ -695,6 +711,7 @@ impl eframe::App for App {
         let ctx = &root.ctx().clone();
         window_resize_edges(ctx);
         self.poll(ctx);
+        self.update_weiter(ctx);
         self.handle_close(ctx);
         let mut act = self.shortcuts(ctx);
         // Vor dem Editor, damit Pfeiltasten/Enter in der Palette landen
@@ -827,6 +844,12 @@ impl App {
                 self.find_focus = true;
             }
             Action::Find => {} // ohne offene Datei gibt's nichts zu suchen
+            Action::CheckUpdate => self.update.suchen(false, self.wake.clone()),
+            Action::InstallUpdate => {
+                if let update::Stand::Da(neu) = self.update.stand() {
+                    self.update.laden(neu, self.wake.clone());
+                }
+            }
             Action::Quit => ctx.send_viewport_cmd(ViewportCommand::Close),
         }
     }
@@ -1219,8 +1242,40 @@ impl App {
         if !self.quitting && self.files.iter().any(File::dirty) {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             self.quit_dialog = Some(Action::Quit);
-        } else if let Some(pid) = self.term_pid.take() {
+            return;
+        }
+        if let Some(setup) = self.update_setup.take() {
+            if let Err(e) = update::installieren(&setup, self.root.as_deref()) {
+                ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+                self.quitting = false;
+                self.notify(ctx, &format!("{}: {e}", tr("Update fehlgeschlagen")));
+                return;
+            }
+        }
+        if let Some(pid) = self.term_pid.take() {
             backend::kill_tree(pid); // sonst läuft z. B. cargo run nach dem Beenden weiter
+        }
+    }
+
+    /// Reagiert auf das, was die Update-Suche im Hintergrund gefunden oder geladen hat.
+    fn update_weiter(&mut self, ctx: &egui::Context) {
+        use update::Stand;
+        match self.update.stand() {
+            Stand::Aktuell => {
+                self.update.setze(Stand::Nichts);
+                self.notify(ctx, &format!("{} ({})", tr("Syntax ist aktuell"), env!("CARGO_PKG_VERSION")));
+            }
+            Stand::Fehler(e, neu) => {
+                self.update.setze(neu.map_or(Stand::Nichts, Stand::Da));
+                self.notify(ctx, &format!("{}: {e}", tr("Update fehlgeschlagen")));
+            }
+            Stand::Bereit(neu, setup) => {
+                // Normal schließen: so kommt bei ungespeicherten Dateien erst die Rückfrage. Bei "Abbrechen" bleibt der Knopf.
+                self.update.setze(Stand::Da(neu));
+                self.update_setup = Some(setup);
+                ctx.send_viewport_cmd(ViewportCommand::Close);
+            }
+            _ => {}
         }
     }
 
@@ -1254,6 +1309,9 @@ impl App {
         });
         if modal.should_close() {
             self.quit_dialog = None;
+        }
+        if self.quit_dialog.is_none() && !quit {
+            self.update_setup = None; // abgebrochen: beim nächsten normalen Beenden nicht überraschend updaten
         }
         if quit {
             self.quit_dialog = None;
@@ -1488,6 +1546,7 @@ impl App {
             "english": english(),
             "explain": self.explain,
             "clippy": self.clippy,
+            "update": self.update_beim_start,
             "db_dir": self.db_dir,
         });
         // shortcut: Fehler beim Speichern der Einstellungen werden verschluckt, nur Komfort-Daten
@@ -1515,7 +1574,7 @@ impl App {
                 *field = x.to_owned();
             }
         }
-        for (key, field) in [("explain", &mut self.explain), ("clippy", &mut self.clippy)] {
+        for (key, field) in [("explain", &mut self.explain), ("clippy", &mut self.clippy), ("update", &mut self.update_beim_start)] {
             if let Some(b) = v[key].as_bool() {
                 *field = b;
             }
@@ -1666,6 +1725,18 @@ impl App {
                         self.panel = true;
                         self.panel_tab = PanelTab::Output;
                     }
+                }
+                match self.update.stand() {
+                    update::Stand::Da(neu) => {
+                        let knopf = egui::Button::new(RichText::new(format!("{}  {} {}", ic::DOWNLOAD_SIMPLE, tr("Update auf"), neu.version)).size(12.0).color(t.on_accent)).fill(t.accent);
+                        if ui.add(knopf).on_hover_text(tr("Lädt das Update und startet Syntax mit deinem Projekt neu")).clicked() {
+                            *act = Some(Action::InstallUpdate);
+                        }
+                    }
+                    update::Stand::Laedt(_) => {
+                        ui.label(RichText::new(tr("Update wird geladen …")).size(12.0));
+                    }
+                    _ => {}
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.add_space(6.0);
@@ -2529,6 +2600,9 @@ impl App {
         }
         heading(ui, &t, "Ansicht");
         card(ui, &t, |ui| {
+            setting_row(ui, &t, "Beim Start nach Updates suchen", "Fragt nur syntax-editor.app nach der neuesten Version", |ui| {
+                changed |= toggle(ui, &mut self.update_beim_start, &t).changed();
+            });
             setting_row(ui, &t, "Minimap", "Kleine Übersicht rechts neben dem Code", |ui| {
                 changed |= toggle(ui, &mut self.minimap, &t).changed();
             });
