@@ -60,7 +60,7 @@ fn main() {
         std::process::exit(2);
     }
     let clippy = use_clippy && backend::has_clippy();
-    let (mut problems, mut out) = check(&root, clippy);
+    let mut problems = check(&root, clippy);
     if fix {
         // mehrere Runden: eine Korrektur kann die nächste möglich machen, z. B. `if x.len() > 0 { true } else { false }`
         // Sicherheitsnetz: hat eine geänderte Datei mehr Fehler als ganz am Anfang, kommt ihr Original zurück.
@@ -78,7 +78,7 @@ fn main() {
             for (path, alt, crlf, k) in geaendert {
                 original.entry(path).or_insert((alt, crlf, 0)).2 += k;
             }
-            (problems, out) = check(&root, clippy);
+            problems = check(&root, clippy);
             loop {
                 let schlecht: Vec<String> = original.keys().filter(|p| fehler(&problems, p) > fehler(&basis, p)).cloned().collect();
                 if schlecht.is_empty() {
@@ -91,7 +91,7 @@ fn main() {
                     }
                     gesperrt.insert(path);
                 }
-                (problems, out) = check(&root, clippy);
+                problems = check(&root, clippy);
             }
         }
         let n: usize = original.values().map(|(_, _, k)| k).sum();
@@ -125,14 +125,12 @@ fn main() {
     let wissen = (!english).then(|| analyse::Wissen::laden(&analyse::Wissen::standard_ordner()).ok()).flatten();
     let erklaere = |code: &str| wissen.as_ref()?.fehlercode(code).map(|(kurz, _)| kurz.to_owned());
     let text = kompakt(&problems, english, lies, erklaere);
-    if problems.is_empty() && out.iter().any(|l| l.contains("error")) {
-        // Kaputte Cargo.toml o. Ä.: dann zählt die rohe Meldung, gekürzt
-        for l in out.iter().filter(|l| !l.trim().is_empty()).take(8) {
-            println!("{l}");
-        }
+    print!("{text}");
+    if problems.iter().any(|p| p.is_error && p.path == backend::CARGO_TOML) {
+        // cargo kam nicht durch (kein Rust, kaputte Cargo.toml …): der Code ist nicht geprüft
+        println!("{}", if english { "Not checked: cargo failed." } else { "Nicht geprüft: cargo ist gescheitert." });
         std::process::exit(2);
     }
-    print!("{text}");
     std::process::exit(if problems.iter().any(|p| p.is_error) { 1 } else { 0 });
 }
 
@@ -172,11 +170,11 @@ fn erklaeren(ziel: &str, db: &Path) -> Result<String, String> {
     Ok(out)
 }
 
-fn check(root: &Path, clippy: bool) -> (Vec<Problem>, Vec<String>) {
+fn check(root: &Path, clippy: bool) -> Vec<Problem> {
     let (tx, rx) = std::sync::mpsc::channel();
     backend::cargo_check(root.to_path_buf(), clippy, tx, std::sync::Arc::new(|| {}));
     match rx.recv() {
-        Ok(Msg::Check(problems, out)) => (problems, out),
+        Ok(Msg::Check(problems, _)) => problems,
         _ => std::process::exit(2),
     }
 }

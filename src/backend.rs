@@ -316,6 +316,7 @@ pub fn cargo_check(root: PathBuf, clippy: bool, tx: Sender<Msg>, wake: Wake) {
         let msg = match out {
             Ok(out) => {
                 let (mut problems, mut text) = parse_check(&String::from_utf8_lossy(&out.stdout));
+                pfade_ab_ordner(&root, &mut problems);
                 // Eigene Stilregeln immer: Clippy meldet bei Compilerfehlern gar keine Warnungen
                 problems.extend(own_style(&root));
                 doppelte_weg(&mut problems);
@@ -323,13 +324,72 @@ pub fn cargo_check(root: PathBuf, clippy: bool, tx: Sender<Msg>, wake: Wake) {
                     // Fehler ohne JSON, z. B. kaputte Cargo.toml, stehen nur in stderr
                     text.extend(String::from_utf8_lossy(&out.stderr).lines().map(str::to_owned));
                 }
+                // cargo gescheitert, aber kein Fehler mit Stelle im Code: sonst sähe es aus wie "Keine Probleme"
+                if !out.status.success() && !problems.iter().any(|p| p.is_error) {
+                    problems.push(nicht_geprueft(&text));
+                }
                 Msg::Check(problems, text)
             }
-            Err(e) => Msg::Check(Vec::new(), vec![format!("cargo konnte nicht gestartet werden: {e}")]),
+            Err(e) => {
+                let text = vec![format!("cargo konnte nicht gestartet werden (ist Rust installiert?): {e}")];
+                Msg::Check(vec![nicht_geprueft(&text)], text)
+            }
         };
         let _ = tx.send(msg);
         wake();
     });
+}
+
+/// Pfad von Fehlern, bei denen cargo selbst nicht durchkam (rustc meldet dort nie etwas)
+pub const CARGO_TOML: &str = "Cargo.toml";
+
+/// Problem an der Cargo.toml: die erste Fehlerzeile von cargo, der Rest als Hinweis.
+fn nicht_geprueft(text: &[String]) -> Problem {
+    let i = text.iter().position(|l| l.starts_with("error")).unwrap_or(0);
+    let zeile = text.get(i).map_or("cargo check ist fehlgeschlagen", |l| l.strip_prefix("error: ").unwrap_or(l));
+    let rest: Vec<&str> = text.iter().skip(i + 1).map(|l| l.trim()).filter(|l| !l.is_empty()).take(6).collect();
+    Problem {
+        path: CARGO_TOML.to_owned(),
+        line: 0,
+        end: 0,
+        cols: 0..1,
+        msg: zeile.to_owned(),
+        help: if rest.is_empty() { Vec::new() } else { vec![rest.join(" ")] },
+        is_error: true,
+        fixes: Vec::new(),
+        code: None,
+    }
+}
+
+/// In einem Workspace meldet rustc Pfade ab der Workspace-Wurzel, wir brauchen sie ab `root`.
+/// Dateien außerhalb von `root` bekommen den ganzen Pfad und keine Korrekturen: dort hat keiner um Änderungen gebeten.
+fn pfade_ab_ordner(root: &Path, problems: &mut [Problem]) {
+    if problems.is_empty() {
+        return;
+    }
+    let Ok(out) = command("cargo").args(["locate-project", "--workspace", "--message-format=plain"]).current_dir(root).output() else { return };
+    let toml = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
+    let (Some(ws), Ok(root)) = (toml.parent(), root.canonicalize()) else { return };
+    if ws.canonicalize().map_or(true, |w| w == root) {
+        return;
+    }
+    let neu = |p: &str| -> (String, bool) {
+        let ganz = ws.join(p);
+        match ganz.canonicalize().ok().and_then(|g| g.strip_prefix(&root).ok().map(Path::to_path_buf)) {
+            Some(rel) => (rel.to_string_lossy().replace('\\', "/"), true),
+            None => (ganz.to_string_lossy().replace('\\', "/"), false),
+        }
+    };
+    for p in problems {
+        p.path = neu(&p.path).0;
+        p.fixes.retain_mut(|f| {
+            f.edits.iter_mut().all(|e| {
+                let (pfad, drin) = neu(&e.path);
+                e.path = pfad;
+                drin
+            })
+        });
+    }
 }
 
 /// Eigene Stil-Regeln über alle .rs-Dateien, wenn Clippy nicht läuft.
@@ -516,6 +576,39 @@ mod tests {
                 ("x.rs".into(), 'M', true),
             ]
         );
+    }
+
+    #[test]
+    fn cargo_gescheitert_ist_ein_fehler() {
+        let t = |z: &[&str]| nicht_geprueft(&z.iter().map(|l| l.to_string()).collect::<Vec<_>>());
+        let p = t(&["warning: x", "error: failed to get `a`", "", "Caused by:", "  weg"]);
+        assert!(p.is_error && p.path == CARGO_TOML);
+        assert_eq!((p.msg.as_str(), p.help), ("failed to get `a`", vec!["Caused by: weg".to_owned()]));
+        assert_eq!(t(&["cargo fehlt"]).msg, "cargo fehlt");
+        assert!(!t(&[]).msg.is_empty());
+    }
+
+    #[test]
+    fn workspace_pfade_ab_dem_mitglied() {
+        let ws = std::env::temp_dir().join(format!("syntax-ws-{}", std::process::id()));
+        for m in ["a", "b"] {
+            save(&ws, &format!("{m}/Cargo.toml"), &format!("[package]\nname = \"{m}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"), false).unwrap();
+            save(&ws, &format!("{m}/src/lib.rs"), "", false).unwrap();
+        }
+        save(&ws, "Cargo.toml", "[workspace]\nmembers = [\"a\", \"b\"]\n", false).unwrap();
+        let problem = |pfad: &str| {
+            let edit = Edit { path: pfad.into(), line: 0, col: 0, end_line: 0, end_col: 0, text: String::new() };
+            Problem { path: pfad.into(), fixes: vec![Fix { label: String::new(), sure: true, edits: vec![edit] }], ..nicht_geprueft(&[]) }
+        };
+        let mut ps = vec![problem("a/src/lib.rs"), problem("b/src/lib.rs")];
+        pfade_ab_ordner(&ws.join("a"), &mut ps);
+        assert_eq!((ps[0].path.as_str(), ps[0].fixes[0].edits[0].path.as_str()), ("src/lib.rs", "src/lib.rs"));
+        assert!(ps[1].path.ends_with("b/src/lib.rs") && Path::new(&ps[1].path).is_absolute() && ps[1].fixes.is_empty());
+        // an der Wurzel bleibt alles, wie rustc es meldet
+        let mut ps = vec![problem("a/src/lib.rs")];
+        pfade_ab_ordner(&ws, &mut ps);
+        assert_eq!((ps[0].path.as_str(), ps[0].fixes.len()), ("a/src/lib.rs", 1));
+        std::fs::remove_dir_all(&ws).ok();
     }
 
     #[test]
