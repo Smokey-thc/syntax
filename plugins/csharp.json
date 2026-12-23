@@ -1,0 +1,17 @@
+{
+  "format": 1,
+  "version": 1,
+  "name": "C#",
+  "info": "Farben und Vorschläge",
+  "info_en": "Colors and suggestions",
+  "icon": "\ueb30",
+  "farbe": "#9a5cb8",
+  "endungen": ["cs"],
+  "kommentar": "//",
+  "block": ["/*", "*/"],
+  "lang": [["\"\"\"", "\"\"\""]],
+  "kurz": "\"'",
+  "vorsilbe": "#",
+  "woerter": "abstract as async await base bool break byte case catch char class const continue decimal default delegate do double else enum event explicit extern false finally fixed float for foreach get if implicit in init int interface internal is lock long namespace new null object operator out override params private protected public readonly record ref return sbyte sealed set short sizeof static string struct switch this throw true try typeof uint ulong using var virtual void while yield",
+  "eingebaut": "Console WriteLine ReadLine List Dictionary Task Math DateTime Exception ToString"
+}

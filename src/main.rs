@@ -15,6 +15,7 @@ mod analyse;
 mod backend;
 #[cfg(neu)]
 mod neu;
+mod plugins;
 mod update;
 use backend::{Msg, Problem};
 
@@ -42,7 +43,11 @@ fn main() -> eframe::Result {
             app.wake = std::sync::Arc::new(move || ctx.request_repaint());
             #[cfg(neu)]
             let _ = neu::WECKER.set(app.wake.clone());
+            if let Some(dir) = plugin_ordner() {
+                plugins::einlesen(&dir);
+            }
             if app.update_beim_start {
+                app.laden.suchen(true, app.wake.clone());
                 app.update.suchen(true, app.wake.clone());
             }
             // syntax.exe <Ordner> öffnet den Ordner direkt
@@ -334,7 +339,6 @@ struct Umbenennen {
 
 /// Geplante Plugins (Symbol, Name, Beschreibung) – kommen später vom Server
 const PLUGINS: &[(&str, &str, &str)] = &[
-    (ic::FILE_PY, "Python", "Hervorhebung und Ausführen von .py-Dateien"),
     (ic::GEAR_SIX, "TOML", "Hilfe für Cargo.toml und Konfigurationen"),
     (ic::MARKDOWN_LOGO, "Markdown", "Vorschau für README und Notizen"),
     (ic::BRACKETS_CURLY, "JSON", "Hervorhebung und Formatieren"),
@@ -406,7 +410,7 @@ fn uebersetzt(msg: &str) -> String {
 
 /// Rust-Meldung: auf Deutsch übersetzt, wenn bekannt und Deutsch eingestellt ist
 fn meldung(msg: &str) -> String {
-    if english() { uebersetzt(&analyse::englisch(msg)) } else { analyse::deutsch(msg).unwrap_or_else(|| msg.to_owned()) }
+    if english() { uebersetzt(&analyse::englisch(msg)) } else { analyse::deutsch(msg).or_else(|| plugins::deutsch(msg)).unwrap_or_else(|| msg.to_owned()) }
 }
 
 /// Englische Oberfläche: (deutsch, englisch)
@@ -438,8 +442,15 @@ const EN: &[(&str, &str)] = &[
     ("Der Ordner ist noch kein Git-Repository.", "This folder is not a Git repository yet."), ("Git-Repository anlegen", "Create Git repository"),
     ("GitHub-Adresse (origin)", "GitHub address (origin)"), ("Adresse speichern", "Save address"),
     ("Der Ordner ist kein Git-Repository", "This folder is not a Git repository"),
-    ("Plugins suchen", "Search plugins"), ("Plugins kommen von unserem Server. Diese sind geplant:", "Plugins come from our server. Planned:"),
-    ("bald", "soon"), ("Hervorhebung und Ausführen von .py-Dateien", "Highlighting and running .py files"),
+    ("Plugins suchen", "Search plugins"), ("Geplant, kommt später von unserem Server", "Planned, coming later from our server"),
+    ("bald", "soon"), 
+    ("Plugin laden", "Install plugin"), ("Plugin entfernen", "Remove plugin"), ("Plugin aktualisieren", "Update plugin"), ("Braucht ein neueres Syntax", "Needs a newer Syntax"),
+    ("Plugins konnten nicht geladen werden", "Plugins could not be loaded"), ("Plugins werden gesucht …", "Looking for plugins …"), ("Neu suchen", "Search again"),
+    ("die Prüfsumme passt nicht, das Plugin wurde nicht installiert", "the checksum doesn't match, the plugin was not installed"),
+    ("das Plugin ist kaputt oder braucht ein neueres Syntax", "the plugin is broken or needs a newer Syntax"), ("index.json ist unvollständig", "index.json is incomplete"),
+    ("Dafür gibt es ein Plugin, unten in der Leiste laden", "There is a plugin for this, install it from the bar below"),
+    ("Schlüsselwort", "keyword"), ("eingebaut", "built in"), ("aus dieser Datei", "from this file"), ("Diese Sprache kann Syntax noch nicht starten", "Syntax can't run this language yet"),
+    ("Eingabe für das laufende Programm", "Input for the running program"),
     ("Hilfe für Cargo.toml und Konfigurationen", "Help for Cargo.toml and config files"), ("Vorschau für README und Notizen", "Preview for README and notes"),
     ("Hervorhebung und Formatieren", "Highlighting and formatting"), ("Mehr Schemas aus der Community", "More themes from the community"),
     ("Noch keine Dateien", "No files yet"), ("Ordner öffnen", "Open folder"), ("Neue Datei", "New file"), ("name  (wird .rs)", "name  (becomes .rs)"),
@@ -634,7 +645,13 @@ fn settings_path() -> Option<PathBuf> {
     std::env::var_os("APPDATA").map(|d| PathBuf::from(d).join("Syntax").join("settings.json"))
 }
 
+/// Hier liegen die geladenen Sprach-Plugins
+fn plugin_ordner() -> Option<PathBuf> {
+    settings_path().map(|p| p.with_file_name("plugins"))
+}
+
 struct App {
+    laden: plugins::Laden, // Sprach-Plugins auf dem Server
     theme: Theme,
     theme_name: String,
     keys: Vec<(Action, KeyboardShortcut)>, // änderbar auf der Einstellungsseite
@@ -702,6 +719,8 @@ struct App {
     rx: Receiver<Msg>,
     wake: backend::Wake,
     term_pid: Option<u32>, // läuft gerade ein Befehl im Terminal?
+    term_stdin: Option<std::process::ChildStdin>, // Eingang des laufenden Befehls
+    term_offen: [String; 2], // angefangene letzte Zeile je Ausgabe (stdout, stderr), z. B. eine Frage von `input()`
     term_cwd: Option<PathBuf>,
     checking: bool,
     check_dir: PathBuf, // Ordner mit der Cargo.toml, in dem der laufende Check läuft
@@ -728,6 +747,7 @@ impl Default for App {
     fn default() -> Self {
         let (tx, rx) = channel();
         Self {
+            laden: plugins::Laden::default(),
             theme: Theme::build(&THEMES[0]),
             theme_name: THEMES[0].0.to_owned(),
             keys: default_keys(),
@@ -795,6 +815,8 @@ impl Default for App {
             rx,
             wake: std::sync::Arc::new(|| {}),
             term_pid: None,
+            term_stdin: None,
+            term_offen: Default::default(),
             term_cwd: None,
             checking: false,
             check_dir: PathBuf::new(),
@@ -888,6 +910,24 @@ impl App {
             }
             #[cfg(neu)]
             Action::RenameSymbol => self.namen_umbenennen(ctx),
+            // die offene Datei gehört einem Sprach-Plugin: sie selbst starten
+            Action::Run if self.active_plugin().is_some() => {
+                if self.save_all(ctx) {
+                    let (Some(s), Some(i), Some(root)) = (self.active_plugin(), self.active, self.root.clone()) else { return };
+                    match plugins::start(&s, &root, &root.join(&self.files[i].path)) {
+                        Some(befehl) => {
+                            self.panel = true;
+                            self.panel_tab = PanelTab::Terminal;
+                            self.term_focus = true;
+                            self.run_terminal(&befehl);
+                        }
+                        None => self.notify(ctx, tr("Diese Sprache kann Syntax noch nicht starten")),
+                    }
+                }
+            }
+            Action::Run if self.active.is_some_and(|i| self.laden.fehlt(self.files[i].name()).is_some()) => {
+                self.notify(ctx, tr("Dafür gibt es ein Plugin, unten in der Leiste laden"));
+            }
             Action::Run | Action::Test => match self.cargo_dir() {
                 None => self.notify(ctx, "Im geöffneten Ordner ist kein Cargo-Projekt"),
                 Some(dir) if self.save_all(ctx) => {
@@ -940,6 +980,9 @@ impl App {
             Action::ShowView(v) => {
                 self.view = v;
                 self.sidebar = true;
+                if v == View::Extensions {
+                    self.laden.suchen(false, self.wake.clone());
+                }
                 if v == View::Git {
                     self.refresh_git();
                 }
@@ -973,6 +1016,42 @@ impl App {
         }
     }
 
+    /// Installiertes Sprach-Plugin der offenen Datei
+    fn active_plugin(&self) -> Option<std::sync::Arc<plugins::Sprache>> {
+        plugins::fuer(self.files[self.active?].name())
+    }
+
+    fn plugin_holen(&self, a: plugins::Angebot) {
+        if let Some(dir) = plugin_ordner() {
+            self.laden.holen(a, dir, self.tx.clone(), self.wake.clone());
+        }
+    }
+
+    /// Lässt das Sprach-Plugin die gespeicherte Fassung einer Datei prüfen.
+    fn plugin_pruefen(&self, i: usize) {
+        let f = &self.files[i];
+        plugins::pruefen(f.name(), f.path.clone(), f.saved.clone(), self.tx.clone(), self.wake.clone());
+    }
+
+    /// Ausgabe des Terminals: ganze Zeilen kommen in die Liste, der Rest bleibt offen.
+    fn term_text(&mut self, q: usize, text: &str) {
+        self.term_offen[q] += text;
+        while let Some(k) = self.term_offen[q].find('\n') {
+            let zeile: String = self.term_offen[q].drain(..=k).collect();
+            self.term_lines.push(zeile.trim_end_matches(['\r', '\n']).to_owned());
+        }
+    }
+
+    /// Schickt eine Zeile an das laufende Programm; steht noch eine Frage offen, kommt die Antwort dahinter.
+    fn term_eingabe(&mut self, zeile: &str) {
+        use std::io::Write;
+        let frage = std::mem::take(&mut self.term_offen).concat();
+        self.term_lines.push(format!("{frage}{zeile}"));
+        if let Some(s) = &mut self.term_stdin {
+            let _ = s.write_all(format!("{zeile}\n").as_bytes()); // Programm schon zu Ende: dann liest es keiner mehr
+        }
+    }
+
     /// Terminal-Eingabe: läuft in cmd.exe im Ordner des Terminals, `cd` merkt sich Syntax selbst.
     fn run_terminal(&mut self, cmd: &str) {
         let cmd = cmd.trim();
@@ -1003,7 +1082,7 @@ impl App {
             return;
         }
         match backend::spawn_shell(cmd, &cwd, self.tx.clone(), self.wake.clone()) {
-            Ok(pid) => self.term_pid = Some(pid),
+            Ok((pid, eingang)) => (self.term_pid, self.term_stdin) = (Some(pid), eingang),
             Err(e) => self.term_lines.push(uebersetzt(&format!("Konnte nicht starten: {e}"))),
         }
     }
@@ -1012,9 +1091,11 @@ impl App {
     fn poll(&mut self, ctx: &egui::Context) {
         while let Ok(m) = self.rx.try_recv() {
             match m {
-                Msg::Line(l) => self.term_lines.push(l),
+                Msg::Text(q, text) => self.term_text(q, &text),
                 Msg::Done(code) => {
                     self.term_pid = None;
+                    self.term_stdin = None;
+                    self.term_lines.extend(std::mem::take(&mut self.term_offen).into_iter().filter(|z| !z.is_empty()));
                     self.refresh_git(); // nach push/pull/commit im Terminal
                     self.term_lines.push(match code {
                         Some(0) => tr("Fertig").into(),
@@ -1047,6 +1128,9 @@ impl App {
                         }
                     }
                     if real {
+                        for &i in &self.tabs {
+                            self.plugin_pruefen(i);
+                        }
                         self.refresh_git();
                         self.start_check();
                     }
@@ -1077,6 +1161,18 @@ impl App {
                         self.refresh_git();
                     }
                 }
+                Msg::PluginDa => {
+                    for &i in &self.tabs {
+                        self.plugin_pruefen(i);
+                    }
+                }
+                Msg::Plugin(path, text, probleme) => {
+                    // inzwischen anders gespeichert, umbenannt oder Plugin entfernt: das Ergebnis passt nicht mehr
+                    if self.files.iter().any(|f| f.path == path && f.saved == text && plugins::fuer(f.name()).is_some()) {
+                        self.problems.retain(|p| p.path != path);
+                        self.problems.extend(probleme);
+                    }
+                }
                 Msg::Check(mut problems, out) => {
                     // Pfade kommen relativ zur Cargo.toml, die Dateien hier relativ zum geöffneten Ordner
                     let root = self.root.clone().unwrap_or_default();
@@ -1096,6 +1192,7 @@ impl App {
                             }
                         }
                     }
+                    problems.extend(self.problems.drain(..).filter(|p| plugins::fuer(&p.path).is_some())); // die kennt cargo nicht
                     self.problems = problems;
                     self.output = out;
                     self.checking = false;
@@ -1193,6 +1290,8 @@ impl App {
         self.problems.clear();
         self.output.clear();
         self.term_lines.clear();
+        self.term_stdin = None;
+        self.term_offen = Default::default();
     }
 
     /// Schreibt eine Datei auf die Platte. Ohne geöffneten Ordner wird erst einer gewählt.
@@ -1224,6 +1323,7 @@ impl App {
                 let f = &mut self.files[i];
                 f.saved = f.text.clone();
                 f.on_disk = true;
+                self.plugin_pruefen(i);
                 true
             }
             Err(e) => {
@@ -1537,7 +1637,9 @@ impl App {
     /// cargo check im Hintergrund; füllt danach Probleme und Ausgabe.
     fn start_check(&mut self) {
         let Some(dir) = self.cargo_dir() else {
-            self.output = vec![tr("Kein Cargo-Projekt gefunden: öffne den Ordner mit der Cargo.toml, dann prüft Syntax beim Speichern.").to_owned()];
+            // ein reines Python- oder Web-Projekt braucht keins
+            let ohne_rust = !self.files.is_empty() && !self.files.iter().any(|f| f.path.ends_with(".rs"));
+            self.output = if ohne_rust { Vec::new() } else { vec![tr("Kein Cargo-Projekt gefunden: öffne den Ordner mit der Cargo.toml, dann prüft Syntax beim Speichern.").to_owned()] };
             return;
         };
         if self.checking {
@@ -1745,6 +1847,7 @@ impl App {
                 }
             }
             self.files[i].path = new;
+            self.plugin_pruefen(i);
             self.refresh_git();
         }
     }
@@ -1764,6 +1867,7 @@ impl App {
         self.close(i);
         let file = self.files.remove(i);
         self.changes.retain(|c| c.path != file.path);
+        self.problems.retain(|p| p.path != file.path || plugins::fuer(&p.path).is_none());
         self.rename = None;
         if self.confirm_delete == Some(i) {
             self.confirm_delete = None;
@@ -1808,6 +1912,7 @@ impl App {
         if self.active != Some(i) {
             self.active = Some(i);
             self.cursor = (1, 1);
+            self.plugin_pruefen(i);
         }
     }
 
@@ -2073,10 +2178,21 @@ impl App {
                     if item(ui, if t.dark { ic::SUN } else { ic::MOON }.into()) {
                         *act = Some(Action::ToggleTheme);
                     }
+                    if let Some(a) = self.active.and_then(|i| self.laden.fehlt(self.files[i].name())) {
+                        if self.laden.laedt(&a.kopf.name) {
+                            ui.add(egui::Spinner::new().size(13.0));
+                        } else {
+                            let knopf = egui::Button::new(RichText::new(format!("{}  {}", ic::DOWNLOAD_SIMPLE, a.kopf.name)).size(12.0).color(t.on_accent)).fill(t.accent);
+                            if ui.add(knopf).on_hover_text(format!("{} ({} KB)", tr("Plugin laden"), a.kb)).clicked() {
+                                self.plugin_holen(a);
+                            }
+                        }
+                        ui.add_space(8.0);
+                    }
                     if let Some(i) = self.active {
                         let (l, c) = self.cursor;
                         for s in [
-                            tr(language(self.files[i].name())).to_owned(),
+                            tr(&language(self.files[i].name())).to_owned(),
                             "UTF-8".to_owned(),
                             format!("{} {l}, {} {c}", tr("Zeile"), tr("Spalte")),
                         ] {
@@ -2166,7 +2282,7 @@ impl App {
                 View::Search => padded(ui, |ui| self.search_view(ui, act)),
                 View::Git => padded(ui, |ui| self.git_view(ui, act)),
                 View::Analyze => padded(ui, |ui| self.analyze_view(ui, act)),
-                View::Extensions => padded(ui, |ui| self.extensions_view(ui)),
+                View::Extensions => ScrollArea::vertical().id_salt("plugins").show(ui, |ui| padded(ui, |ui| self.extensions_view(ui))).inner,
             });
         });
     }
@@ -2238,7 +2354,7 @@ impl App {
                 continue;
             }
             let (icon, col) = file_icon(&name, &t);
-            row_text(ui, r, indent + 16.0, icon, 16.0, col);
+            row_text(ui, r, indent + 16.0, &icon, 16.0, col);
             // Wird die Datei gerade umbenannt? Dann Textfeld statt Name zeigen
             if let Some((_, mut new_name)) = self.rename.take_if(|(k, _)| *k == i) {
                 let field = Rect::from_min_max(pos2(r.left() + indent + 34.0, r.top() + 1.0), r.max - vec2(6.0, 1.0));
@@ -2389,7 +2505,7 @@ impl App {
                 }
                 let name = c.path.rsplit('/').next().unwrap_or(&c.path);
                 let (icon, col) = file_icon(name, &t);
-                row_text(ui, r, 6.0, icon, 15.0, col);
+                row_text(ui, r, 6.0, &icon, 15.0, col);
                 row_text(ui, r.with_max_x(r.right() - 48.0), 28.0, name, 13.5, t.fg);
                 let kp = r.right_center() - vec2(10.0, 0.0);
                 let kc = change_color(c.kind, &t);
@@ -2461,7 +2577,9 @@ impl App {
         let title = if a == b { format!("{} {}", tr("Zeile"), a + 1) } else { format!("{} {}–{}", tr("Zeilen"), a + 1, b + 1) };
         ui.label(RichText::new(title).size(13.0).color(t.dim).strong());
         let ort = self.root.as_deref().map(|r| (r, self.files[active].path.as_str()));
-        let mut hints: Vec<analyse::Hinweis> = lines.iter().flat_map(|l| w.zeile_in(l, text, ort)).collect();
+        // das Rust-Wissen gilt nur für Rust
+        let rust = language(self.files[active].name()) == "Rust";
+        let mut hints: Vec<analyse::Hinweis> = lines.iter().filter(|_| rust).flat_map(|l| w.zeile_in(l, text, ort)).collect();
         if a != b {
             if let Some(satz) = w.block_aus(&hints) {
                 ui.add(egui::Label::new(RichText::new(satz).color(t.strong)).wrap());
@@ -2511,20 +2629,76 @@ impl App {
         let t = self.theme;
         input(ui, &mut self.ext_filter, tr("Plugins suchen"));
         ui.add_space(6.0);
-        ui.add(egui::Label::new(RichText::new(tr("Plugins kommen von unserem Server. Diese sind geplant:")).size(12.5).color(t.dim)).wrap());
-        ui.add_space(6.0);
         let needle = self.ext_filter.to_lowercase();
         ui.spacing_mut().item_spacing.y = 6.0;
-        for &(icon, name, desc) in PLUGINS.iter().filter(|p| p.1.to_lowercase().contains(&needle)) {
-            let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 58.0), Sense::hover());
+        // Karte mit Symbol, Name und Beschreibung; rechts bleibt Platz für Schalter oder "bald"
+        let karte = |ui: &mut Ui, icon: &str, farbe: Color32, name: &str, desc: &str| {
+            let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 58.0), Sense::hover());
             ui.painter().rect_filled(r, 10.0, t.hover);
             let logo = Rect::from_min_size(r.min + vec2(10.0, 11.0), vec2(36.0, 36.0));
             ui.painter().rect_filled(logo, 9.0, t.selected);
-            ui.painter().text(logo.center(), Align2::CENTER_CENTER, icon, FontId::proportional(19.0), t.accent);
-            let p = ui.painter().with_clip_rect(r.shrink(4.0));
+            ui.painter().text(logo.center(), Align2::CENTER_CENTER, icon, FontId::proportional(19.0), farbe);
+            let p = ui.painter().with_clip_rect(r.shrink(4.0).intersect(ui.clip_rect()));
             let x = logo.right() + 10.0;
             p.text(pos2(x, r.top() + 12.0), Align2::LEFT_TOP, name, FontId::proportional(13.5), t.strong);
             p.text(pos2(x, r.top() + 31.0), Align2::LEFT_TOP, tr(desc), FontId::proportional(12.0), t.dim);
+            resp.on_hover_text(tr(desc));
+            r
+        };
+        // installierte zuerst, danach alles, was es auf dem Server gibt
+        let da = plugins::installiert();
+        let liste = self.laden.liste();
+        let passt = |k: &plugins::Kopf| k.name.to_lowercase().contains(&needle);
+        let platz = |r: Rect| Rect::from_min_size(pos2(r.right() - 64.0, r.top() + 5.0), vec2(58.0, 26.0));
+        let mut weg = None;
+        let mut her = None;
+        for s in da.iter().filter(|s| passt(&s.kopf)) {
+            let r = karte(ui, &s.kopf.icon, s.kopf.farbe, &s.kopf.name, s.kopf.info());
+            let mut kui = ui.new_child(UiBuilder::new().max_rect(platz(r)).id_salt(("plugin", &s.kopf.name)).layout(Layout::right_to_left(Align::Center)));
+            if self.laden.laedt(&s.kopf.name) {
+                kui.add(egui::Spinner::new().size(16.0));
+                continue;
+            }
+            if icon_button(&mut kui, ic::TRASH, 15.0, vec2(26.0, 26.0), "Plugin entfernen", &t, None).clicked() {
+                weg = Some(s);
+            }
+            if let Some(a) = liste.iter().find(|a| a.kopf.name == s.kopf.name && a.kopf.version > s.kopf.version && a.kopf.passt) {
+                if icon_button(&mut kui, ic::ARROWS_CLOCKWISE, 15.0, vec2(26.0, 26.0), "Plugin aktualisieren", &t, None).clicked() {
+                    her = Some(a);
+                }
+            }
+        }
+        for a in liste.iter().filter(|a| passt(&a.kopf) && !da.iter().any(|s| s.kopf.name == a.kopf.name)) {
+            let info = if a.kopf.passt { a.kopf.info() } else { tr("Braucht ein neueres Syntax") };
+            let r = karte(ui, &a.kopf.icon, a.kopf.farbe, &a.kopf.name, info);
+            let mut kui = ui.new_child(UiBuilder::new().max_rect(platz(r)).id_salt(("plugin", &a.kopf.name)).layout(Layout::right_to_left(Align::Center)));
+            if self.laden.laedt(&a.kopf.name) {
+                kui.add(egui::Spinner::new().size(16.0));
+            } else if a.kopf.passt && icon_button(&mut kui, ic::DOWNLOAD_SIMPLE, 17.0, vec2(26.0, 26.0), &format!("{} ({} KB)", tr("Plugin laden"), a.kb), &t, None).clicked() {
+                her = Some(a);
+            }
+        }
+        if let Some(a) = her {
+            self.plugin_holen(a.clone());
+        }
+        if let Some(s) = weg {
+            if let Some(dir) = plugin_ordner() {
+                self.laden.entfernen(s, &dir);
+            }
+            self.problems.retain(|p| !s.zustaendig(&p.path));
+        }
+        if let Some(e) = self.laden.fehler() {
+            ui.add(egui::Label::new(RichText::new(format!("{}: {}", tr("Plugins konnten nicht geladen werden"), tr(&e))).size(12.5).color(t.red)).wrap());
+        }
+        if self.laden.sucht() {
+            ui.label(RichText::new(tr("Plugins werden gesucht …")).size(12.5).color(t.dim));
+        } else if link(ui, ic::ARROWS_CLOCKWISE, "Neu suchen", &t).clicked() {
+            self.laden.suchen(false, self.wake.clone());
+        }
+        ui.add_space(6.0);
+        ui.add(egui::Label::new(RichText::new(tr("Geplant, kommt später von unserem Server")).size(12.5).color(t.dim)).wrap());
+        for &(icon, name, desc) in PLUGINS.iter().filter(|p| p.1.to_lowercase().contains(&needle)) {
+            let r = karte(ui, icon, t.accent, name, desc);
             let pill = Rect::from_min_size(pos2(r.right() - 52.0, r.top() + 10.0), vec2(42.0, 18.0));
             ui.painter().rect_filled(pill, 9.0, t.selection);
             ui.painter().text(pill.center(), Align2::CENTER_CENTER, tr("bald"), FontId::proportional(11.0), t.strong);
@@ -2644,20 +2818,25 @@ impl App {
     fn terminal(&mut self, ui: &mut Ui) {
         let t = self.theme;
         ui.spacing_mut().item_spacing.y = 2.0;
-        for l in &self.term_lines {
+        for l in self.term_lines.iter().chain(self.term_offen.iter().filter(|z| !z.is_empty())) {
             let col = if l.starts_with('$') { t.strong } else { t.fg };
             ui.add(egui::Label::new(RichText::new(l).monospace().color(col)).wrap().selectable(true));
         }
         ui.horizontal(|ui| {
-            ui.label(RichText::new("$").monospace().color(t.green));
-            let edit = TextEdit::singleline(&mut self.term_input).font(egui::TextStyle::Monospace);
+            let laeuft = self.term_pid.is_some();
+            ui.label(RichText::new(if laeuft { ">" } else { "$" }).monospace().color(t.green));
+            let edit = TextEdit::singleline(&mut self.term_input).hint_text(if laeuft { tr("Eingabe für das laufende Programm") } else { "" }).font(egui::TextStyle::Monospace);
             let resp = ui.add(edit.frame(Frame::NONE).margin(Margin::ZERO).desired_width(f32::INFINITY));
             if std::mem::take(&mut self.term_focus) {
                 resp.request_focus();
             }
             if resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
                 let cmd = std::mem::take(&mut self.term_input);
-                self.run_terminal(&cmd);
+                if laeuft {
+                    self.term_eingabe(&cmd);
+                } else {
+                    self.run_terminal(&cmd);
+                }
                 resp.request_focus();
                 resp.scroll_to_me(None);
             }
@@ -3203,7 +3382,7 @@ impl App {
                         p.rect_filled(r.shrink2(vec2(2.0, 4.0)), 8.0, t.hover);
                     }
                     let (icon, icol) = file_icon(f.name(), &t);
-                    row_text(ui, r, 12.0, icon, 16.0, icol);
+                    row_text(ui, r, 12.0, &icon, 16.0, icol);
                     ui.painter().galley(pos2(r.left() + 34.0, r.center().y - g.size().y / 2.0), g, col);
                     // Punkt = ungespeichert, beim Hovern wird daraus ein X
                     let xr = Rect::from_center_size(r.right_center() - vec2(18.0, 0.0), vec2(20.0, 20.0));
@@ -3280,6 +3459,8 @@ impl App {
             self.ensure_wissen(); // für Hinweise und Autovervollständigung
         }
         // Fehler/Warnungen dieser Datei: (Zeichen am Zeilenanfang, Zeilenlänge, Problem)
+        let plugin = self.active_plugin();
+        let rust = language(self.files[active].name()) == "Rust"; // das Rust-Wissen gilt nur für Rust
         let path = &self.files[active].path;
         let mut errs: Vec<(usize, usize, &Problem)> = Vec::new();
         let mut err_lines = HashMap::new();
@@ -3296,7 +3477,7 @@ impl App {
                     Some((s, n))
                 })
                 .collect();
-            if self.explain && !self.settings {
+            if self.explain && !self.settings && rust {
                 if let Some(Ok(w)) = &self.wissen {
                     let (a, b) = self.sel_lines;
                     let ort = self.root.as_deref().map(|r| (r, self.files[active].path.as_str()));
@@ -3371,6 +3552,8 @@ impl App {
                         let c = match e {
                             egui::Event::Text(t) => neu::tippen(text, a, b, t),
                             egui::Event::Key { key: Key::Backspace, pressed: true, modifiers, .. } if modifiers.is_none() && a == b => neu::rueckschritt(text, a),
+                            egui::Event::Key { key: Key::Enter, pressed: true, modifiers, .. } if modifiers.is_none() => plugin.as_deref().map(|s| plugins::enter(s, text, a, b)),
+                            egui::Event::Key { key: Key::Tab, pressed: true, modifiers, .. } if modifiers.is_none() && a == b && plugin.is_some() => Some(plugins::tab(text, a)),
                             _ => None,
                         };
                         let Some(c) = c else { return true };
@@ -3387,7 +3570,7 @@ impl App {
         #[cfg(neu)]
         let typ_quelle = self.root.clone().filter(|_| self.files[active].path.ends_with(".rs")).map(|r| (r, self.files[active].path.clone()));
         let wissen = match &self.wissen {
-            Some(Ok(w)) => Some(w),
+            Some(Ok(w)) if rust => Some(w),
             _ => None,
         };
         let problems = &self.problems;
@@ -3510,7 +3693,7 @@ impl App {
             ui.painter().set(marks_bg, Shape::Vec(shapes));
             // Autovervollständigung: nach ".wort" Methoden aus der Rust-Datenbank vorschlagen
             let mut shown = false;
-            if let (Some(w), Some(range)) = (wissen, o.cursor_range) {
+            if let Some(range) = o.cursor_range {
                 if o.response.has_focus() && range.is_empty() {
                     let c = range.primary.index.0;
                     let b = text.char_indices().nth(c).map_or(text.len(), |(i, _)| i);
@@ -3520,7 +3703,11 @@ impl App {
                     if comp_skip.is_some_and(|k| k != s) {
                         *comp_skip = None;
                     }
-                    let items = if before[..s].ends_with('.') && !word.is_empty() && *comp_skip != Some(s) {
+                    let items = if *comp_skip == Some(s) {
+                        Vec::new()
+                    } else if let Some(p) = &plugin {
+                        plugins::vorschlaege(p, text, b, 8)
+                    } else if let Some(w) = wissen.filter(|_| before[..s].ends_with('.') && !word.is_empty()) {
                         #[cfg(neu)]
                         let v = neu::vorschlaege(w, text, typ_quelle.as_ref().map(|(r, p)| (r.as_path(), p.as_str())), s - 1, &word, 8);
                         #[cfg(not(neu))]
@@ -3999,25 +4186,33 @@ fn app_icon(size: u32) -> egui::IconData {
     egui::IconData { rgba, width: size, height: size }
 }
 
-fn file_icon(name: &str, t: &Theme) -> (&'static str, Color32) {
-    match name.rsplit('.').next().unwrap_or("") {
+fn file_icon(name: &str, t: &Theme) -> (String, Color32) {
+    if let Some(s) = plugins::fuer(name) {
+        return (s.kopf.icon.clone(), s.kopf.farbe);
+    }
+    let (icon, farbe) = match name.rsplit('.').next().unwrap_or("") {
         "rs" => (ic::FILE_RS, hex(0xd9774a)),
         "json" => (ic::BRACKETS_CURLY, t.yellow),
         "toml" => (ic::GEAR_SIX, t.dim),
         "md" => (ic::MARKDOWN_LOGO, hex(0x4a9fd9)),
         "gitignore" => (ic::GIT_DIFF, hex(0xd9774a)),
         _ => (ic::FILE_TEXT, t.dim),
-    }
+    };
+    (icon.to_owned(), farbe)
 }
 
-fn language(name: &str) -> &'static str {
-    match name.rsplit('.').next().unwrap_or("") {
+fn language(name: &str) -> String {
+    if let Some(s) = plugins::fuer(name) {
+        return s.kopf.name.clone();
+    }
+    let name = match name.rsplit('.').next().unwrap_or("") {
         "rs" => "Rust",
         "json" => "JSON",
         "toml" => "TOML",
         "md" => "Markdown",
         _ => "Nur Text",
-    }
+    };
+    name.to_owned()
 }
 
 /// Ohne System-Rahmen muss man die Fensterkanten selbst ziehbar machen.
@@ -4054,7 +4249,7 @@ fn window_resize_edges(ctx: &egui::Context) {
 
 // ───────────────────────────── Syntax-Highlighting (simpel) ─────────────────────────────
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum Tok {
     Plain,
     Ident,
@@ -4076,6 +4271,9 @@ const PRIMITIVES: &[&str] =
 
 /// Zerlegt den ganzen Text lückenlos in farbige Stücke.
 fn tokenize(text: &str, name: &str) -> Vec<(Range<usize>, Tok)> {
+    if let Some(s) = plugins::fuer(name) {
+        return plugins::zerlegen(&s, text);
+    }
     let lang = language(name);
     let mut out = Vec::new();
     if lang == "Markdown" || lang == "Nur Text" {
@@ -4246,6 +4444,61 @@ mod tests {
             .filter(|t| deutsch.is_match(t) && !en.contains_key(t.split(": {").next().unwrap_or(t)))
             .collect();
         assert!(offen.is_empty(), "ohne Englisch: {offen:#?}");
+    }
+
+    /// Tippt in eine Python-Datei: Enter rückt ein, Tab nimmt den Vorschlag, sonst setzt er Leerzeichen
+    #[cfg(neu)]
+    #[test]
+    fn python_tippen() {
+        let ctx = egui::Context::default();
+        let mut app = App::default();
+        plugins::fuer_tests();
+        app.files.push(File::new("a.py", "def f():"));
+        app.active = Some(0);
+        let bild = |app: &mut App, events: Vec<egui::Event>| {
+            let raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(900.0, 600.0))), events, focused: true, ..Default::default() };
+            ctx.run_ui(raw, |ui| app.code(ui, 0)).textures_delta.clear();
+        };
+        let taste = |key| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE };
+        let id = Id::unique(("code", "a.py"));
+        bild(&mut app, vec![]);
+        set_cursor(&ctx, id, 8);
+        ctx.memory_mut(|m| m.request_focus(id));
+        bild(&mut app, vec![]);
+        bild(&mut app, vec![taste(Key::Enter)]);
+        assert_eq!(app.files[0].text, "def f():\n    ");
+        bild(&mut app, vec![egui::Event::Text("whi".into())]);
+        bild(&mut app, vec![]);
+        assert!(app.complete_open, "Vorschlag für while");
+        bild(&mut app, vec![taste(Key::Tab)]);
+        bild(&mut app, vec![]);
+        assert_eq!(app.files[0].text, "def f():\n    while");
+        assert!(!app.complete_open);
+        bild(&mut app, vec![taste(Key::Tab)]);
+        assert_eq!(app.files[0].text, "def f():\n    while   ");
+    }
+
+    /// Eine Frage ohne Zeilenende muss vor der Antwort da sein, sonst weiß keiner, was das Programm will
+    #[test]
+    fn terminal_fragt_und_bekommt_antwort() {
+        let ctx = egui::Context::default();
+        let mut app = App::default();
+        app.run_terminal("set /p n=Name: & call echo Hallo %^n%");
+        let warten = |app: &mut App, fertig: &dyn Fn(&App) -> bool| {
+            for _ in 0..500 {
+                app.poll(&ctx);
+                if fertig(app) {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            panic!("kommt nicht: {:?} {:?}", app.term_lines, app.term_offen);
+        };
+        warten(&mut app, &|a| a.term_offen[0].contains("Name:"));
+        app.term_eingabe("Jörg");
+        warten(&mut app, &|a| a.term_pid.is_none());
+        assert!(app.term_lines.iter().any(|z| z.starts_with("Name:") && z.ends_with("Jörg")), "{:?}", app.term_lines);
+        assert!(app.term_lines.iter().any(|z| z.starts_with("Hallo J")), "{:?}", app.term_lines);
     }
 
     #[test]

@@ -1,0 +1,17 @@
+{
+  "format": 1,
+  "version": 1,
+  "name": "Go",
+  "info": "Starten mit go run",
+  "info_en": "Run with go run",
+  "icon": "\ue914",
+  "farbe": "#3fb0cf",
+  "endungen": ["go"],
+  "kommentar": "//",
+  "block": ["/*", "*/"],
+  "lang": [["`", "`"]],
+  "kurz": "\"'",
+  "woerter": "break case chan const continue default defer else fallthrough false for func go goto if import interface map nil package range return select struct switch true type var",
+  "eingebaut": "any append bool byte cap close complex copy delete error float32 float64 int int8 int16 int32 int64 len make new panic print println recover rune string uint uint8 uint16 uint32 uint64 fmt Println Printf Sprintf Errorf",
+  "start": "go run"
+}

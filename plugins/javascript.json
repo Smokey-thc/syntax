@@ -1,0 +1,19 @@
+{
+  "format": 1,
+  "version": 1,
+  "name": "JavaScript",
+  "info": "Starten mit Node",
+  "info_en": "Run with Node",
+  "icon": "\ueb24",
+  "farbe": "#e3c33b",
+  "endungen": ["js", "mjs", "cjs", "jsx"],
+  "kommentar": "//",
+  "block": ["/*", "*/"],
+  "lang": [["`", "`"]],
+  "kurz": "\"'",
+  "vorsilbe": "@",
+  "wortzeichen": "$",
+  "woerter": "async await break case catch class const continue debugger default delete do else export extends false finally for from function get if import in instanceof let new null of return set static super switch this throw true try typeof undefined var void while with yield",
+  "eingebaut": "console document window globalThis process require module exports setTimeout setInterval clearTimeout clearInterval fetch parseInt parseFloat isNaN Array Object String Number Boolean Map Set WeakMap Promise Symbol Date Math JSON RegExp Error BigInt",
+  "start": "node"
+}

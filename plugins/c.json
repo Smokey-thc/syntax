@@ -1,0 +1,16 @@
+{
+  "format": 1,
+  "version": 1,
+  "name": "C / C++",
+  "info": "Farben und Vorschläge",
+  "info_en": "Colors and suggestions",
+  "icon": "\ueb2e",
+  "farbe": "#5c8dc9",
+  "endungen": ["c", "h", "cpp", "cc", "cxx", "hpp", "hh"],
+  "kommentar": "//",
+  "block": ["/*", "*/"],
+  "kurz": "\"'",
+  "vorsilbe": "#",
+  "woerter": "auto break case char const continue default do double else enum extern float for goto if inline int long register return short signed sizeof static struct switch typedef union unsigned void volatile while",
+  "eingebaut": "bool catch class constexpr delete explicit false friend namespace new noexcept nullptr operator override private protected public template this throw true try typename using virtual size_t uint8_t uint16_t uint32_t uint64_t int8_t int16_t int32_t int64_t printf scanf malloc free memcpy strlen std string vector cout cin endl"
+}

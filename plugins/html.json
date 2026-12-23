@@ -1,0 +1,16 @@
+{
+  "format": 1,
+  "version": 1,
+  "name": "HTML",
+  "info": "Im Browser öffnen",
+  "info_en": "Open in browser",
+  "icon": "\ueb38",
+  "farbe": "#e36a3c",
+  "endungen": ["html", "htm"],
+  "art": "html",
+  "kommentar": "//",
+  "block": ["/*", "*/"],
+  "kurz": "\"'",
+  "woerter": "html head body title meta link script style div span main header footer nav section article button input label form select option textarea table thead tbody img video audio canvas class href src type name value placeholder charset lang rel content width height onclick",
+  "start": "start \"\""
+}

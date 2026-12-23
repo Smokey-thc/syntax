@@ -1,0 +1,19 @@
+{
+  "format": 1,
+  "version": 1,
+  "name": "TypeScript",
+  "info": "Starten mit Node",
+  "info_en": "Run with Node",
+  "icon": "\ueb26",
+  "farbe": "#4a90d9",
+  "endungen": ["ts", "mts", "cts", "tsx"],
+  "kommentar": "//",
+  "block": ["/*", "*/"],
+  "lang": [["`", "`"]],
+  "kurz": "\"'",
+  "vorsilbe": "@",
+  "wortzeichen": "$",
+  "woerter": "abstract any as asserts async await boolean break case catch class const continue declare default delete do else enum export extends false finally for from function get if implements import in infer instanceof interface is keyof let namespace never new null number object of private protected public readonly return satisfies set static string super switch symbol this throw true try type typeof undefined unknown var void while yield",
+  "eingebaut": "console document window globalThis process require module exports setTimeout setInterval clearTimeout clearInterval fetch parseInt parseFloat isNaN Array Object String Number Boolean Map Set WeakMap Promise Symbol Date Math JSON RegExp Error BigInt",
+  "start": "node"
+}

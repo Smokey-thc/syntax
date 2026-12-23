@@ -6,7 +6,7 @@
 
 <p align="center">
   <b>Der Code-Editor, der Fehler findet und deinen Code erklärt. Ganz ohne KI.</b><br>
-  Zuerst für Rust, bald für Python, JavaScript und C#.
+  Gemacht für Rust. Python, JavaScript, HTML und mehr gibt es als Sprach-Plugins, die du bei Bedarf lädst.
 </p>
 
 <p align="center">
@@ -141,14 +141,15 @@ Der Analysierer liest seine Datenbank (`methoden.json`, `syntax.json` und `index
 | `src/englisch.rs` | Englische Fassung der Erklärungen |
 | `src/verstehen.rs`, `src/umbenennen.rs` | Code-Versteher: genaue Typen, Umbenennen über Dateien hinweg |
 | `src/neu.rs` | Neue Funktionen; ohne die Datei baut Syntax den alten Stand (`build.rs`) |
+| `src/plugins.rs` | Sprach-Plugins: Laden, Farben, Vorschläge, Einrücken, Starten, Prüfen |
+| `plugins/` | Die Plugins, eine JSON-Datei je Sprache. Nach einer Änderung `version` erhöhen und `plugins\hochladen.ps1 -Server name@rechner` starten |
 | `src/bin/syntax-check.rs` | Die kurze Fehlerliste für Menschen und KI |
 | `website/` | Die Seite auf syntax-editor.app |
 
 ## Roadmap
 
 - [ ] Datenbank vom Server laden: `api.syntax-editor.app`
-- [ ] Plugin-Store auf `plugins.syntax-editor.app`
-- [ ] Unterstützung für **Python**, **JavaScript** und **C#**
+- [ ] Fehler in **Python**, **JavaScript** und **C#** so gründlich finden und erklären wie in Rust
 - [ ] Impressum und Datenschutz für die Website
 
 ## Mitgemacht

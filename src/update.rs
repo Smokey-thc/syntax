@@ -79,7 +79,7 @@ pub fn installieren(setup: &Path, ordner: Option<&Path>) -> std::io::Result<()> 
 }
 
 /// Nur Entwickler-Builds dürfen zum Testen woanders suchen.
-fn seite() -> String {
+pub fn seite() -> String {
     std::env::var("SYNTAX_UPDATE_SEITE").ok().filter(|_| cfg!(debug_assertions)).unwrap_or_else(|| SEITE.to_owned())
 }
 
@@ -89,7 +89,7 @@ fn windows(prog: &str) -> String {
     format!("{root}\\System32\\{prog}")
 }
 
-fn curl(args: &[&str]) -> Result<String, String> {
+pub fn curl(args: &[&str]) -> Result<String, String> {
     let nur = if cfg!(debug_assertions) { "=https,http,file" } else { "=https" };
     let out = command(&windows("curl.exe"))
         .args(["-q", "-fsSL", "--proto", nur, "--proto-redir", nur, "--connect-timeout", "10"])
@@ -134,7 +134,7 @@ fn lade(seite: &str, neu: &Neu, ziel: &Path) -> Result<(), String> {
     Err("die Prüfsumme passt nicht, das Update wurde nicht installiert".into())
 }
 
-fn sha256(datei: &Path) -> Result<String, String> {
+pub fn sha256(datei: &Path) -> Result<String, String> {
     let out = command(&windows("certutil.exe")).arg("-hashfile").arg(datei).arg("SHA256").output().map_err(|e| format!("certutil: {e}"))?;
     String::from_utf8_lossy(&out.stdout)
         .lines()

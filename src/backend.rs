@@ -1,6 +1,6 @@
 //! Alles, was Syntax mit der Platte, Git, Cargo und der Shell macht. Hier ist kein egui drin.
 
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{Read, Write};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -12,9 +12,14 @@ pub type Wake = Arc<dyn Fn() + Send + Sync>;
 
 /// Nachrichten von Hintergrund-Threads an die Oberfläche.
 pub enum Msg {
-    Line(String),
+    /// Ausgabe eines Terminal-Befehls, wie sie kommt: (0 = stdout, 1 = stderr, Stück)
+    Text(usize, String),
     Done(Option<i32>),
     Check(Vec<Problem>, Vec<String>),
+    /// Ein Sprach-Plugin hat eine Datei geprüft: (Pfad, geprüfter Text, Probleme)
+    Plugin(String, String, Vec<Problem>),
+    /// Ein Plugin wurde geladen oder aktualisiert
+    PluginDa,
     Loaded(Vec<(String, String, bool)>), // alle Dateien des Ordners, der gerade geöffnet wurde
     Git(Option<Vec<(String, char, bool)>>), // Ergebnis von `git_status`
     Changed(Vec<(String, String, bool)>), // (Pfad, Text, crlf) von Dateien, die sich auf der Platte geändert haben
@@ -128,7 +133,7 @@ fn edition(pfad: &Path) -> String {
 
 // ───────────────────────── Dateien ─────────────────────────
 
-const SKIP_DIRS: &[&str] = &[".git", "target", "node_modules"];
+const SKIP_DIRS: &[&str] = &[".git", "target", "node_modules", "__pycache__", ".venv", "venv"];
 const MAX_FILE: u64 = 2 * 1024 * 1024;
 const MAX_FILES: usize = 10_000;
 /// Endung der Zwischendatei beim Speichern
@@ -367,8 +372,8 @@ fn parse_porcelain(out: &str, prefix: &str) -> Vec<(String, char, bool)> {
 
 // ───────────────────────── Shell ─────────────────────────
 
-/// Startet `cmdline` in cmd.exe und schickt jede Ausgabezeile. Gibt die Prozess-ID zurück.
-pub fn spawn_shell(cmdline: &str, cwd: &Path, tx: Sender<Msg>, wake: Wake) -> std::io::Result<u32> {
+/// Startet `cmdline` in cmd.exe und schickt die Ausgabe. Gibt die Prozess-ID und den Eingang für Eingaben zurück.
+pub fn spawn_shell(cmdline: &str, cwd: &Path, tx: Sender<Msg>, wake: Wake) -> std::io::Result<(u32, Option<std::process::ChildStdin>)> {
     let mut c = command("cmd");
     #[cfg(windows)]
     {
@@ -380,28 +385,29 @@ pub fn spawn_shell(cmdline: &str, cwd: &Path, tx: Sender<Msg>, wake: Wake) -> st
     c.args(["-c", cmdline]);
     let mut child = c
         .current_dir(cwd)
-        .stdin(Stdio::null())
+        .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()?;
-    let pid = child.id();
+    let (pid, eingang) = (child.id(), child.stdin.take());
     let readers: Vec<_> = [
         Box::new(child.stdout.take().unwrap()) as Box<dyn Read + Send>,
         Box::new(child.stderr.take().unwrap()),
     ]
     .into_iter()
-    .map(|pipe| {
+    .enumerate()
+    .map(|(q, mut pipe)| {
         let (tx, wake) = (tx.clone(), wake.clone());
         std::thread::spawn(move || {
-            let mut r = BufReader::new(pipe);
-            let mut buf = Vec::new();
-            while r.read_until(b'\n', &mut buf).unwrap_or(0) > 0 {
-                let line = String::from_utf8_lossy(&buf).trim_end_matches(['\r', '\n']).to_owned();
-                if tx.send(Msg::Line(line)).is_err() {
+            // Nicht auf ganze Zeilen warten: `input("Name: ")` fragt ohne Zeilenende
+            let (mut buf, mut offen) = ([0; 8192], Vec::new());
+            while let Ok(n @ 1..) = pipe.read(&mut buf) {
+                offen.extend_from_slice(&buf[..n]);
+                let text = text_stueck(&mut offen);
+                if tx.send(Msg::Text(q, text)).is_err() {
                     break;
                 }
                 wake();
-                buf.clear();
             }
         })
     })
@@ -414,7 +420,17 @@ pub fn spawn_shell(cmdline: &str, cwd: &Path, tx: Sender<Msg>, wake: Wake) -> st
         let _ = tx.send(Msg::Done(code));
         wake();
     });
-    Ok(pid)
+    Ok((pid, eingang))
+}
+
+/// Nimmt aus `offen`, was als Text fertig ist. Ein am Ende zerschnittenes Zeichen (Umlaut, Emoji) bleibt für das nächste Stück liegen.
+fn text_stueck(offen: &mut Vec<u8>) -> String {
+    let bis = match std::str::from_utf8(offen) {
+        Err(e) if e.error_len().is_none() => e.valid_up_to(),
+        // fertig, oder gar kein UTF-8: dann ersetzt from_utf8_lossy die kaputten Stellen
+        _ => offen.len(),
+    };
+    String::from_utf8_lossy(&offen.drain(..bis).collect::<Vec<_>>()).into_owned()
 }
 
 /// Beendet einen Prozess samt allem, was er gestartet hat (z. B. cargo run -> dein Programm).

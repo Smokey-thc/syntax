@@ -1,0 +1,18 @@
+{
+  "format": 1,
+  "version": 1,
+  "name": "Java",
+  "info": "Starten mit java",
+  "info_en": "Run with java",
+  "icon": "\ue1c2",
+  "farbe": "#d97a4a",
+  "endungen": ["java"],
+  "kommentar": "//",
+  "block": ["/*", "*/"],
+  "lang": [["\"\"\"", "\"\"\""]],
+  "kurz": "\"'",
+  "vorsilbe": "@",
+  "woerter": "abstract assert boolean break byte case catch char class const continue default do double else enum extends false final finally float for if implements import instanceof int interface long native new null package permits private protected public record return sealed short static super switch synchronized this throw throws transient true try var void volatile while yield",
+  "eingebaut": "System String Integer Double Boolean List ArrayList Map HashMap Math Object Override Exception Scanner println",
+  "start": "java"
+}

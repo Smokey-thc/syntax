@@ -1,0 +1,17 @@
+{
+  "format": 1,
+  "version": 1,
+  "name": "Lua",
+  "info": "Starten mit lua",
+  "info_en": "Run with lua",
+  "icon": "\ue58e",
+  "farbe": "#5a78d6",
+  "endungen": ["lua", "luau"],
+  "kommentar": "--",
+  "block": ["--[[", "]]"],
+  "lang": [["[[", "]]"], ["`", "`"]],
+  "kurz": "\"'",
+  "woerter": "and break continue do else elseif end export false for function goto if in local nil not or repeat return then true type until while",
+  "eingebaut": "assert coroutine debug error game getmetatable ipairs math next os pairs pcall print require script select self setmetatable string table task tonumber tostring typeof unpack warn workspace xpcall Instance Vector3 Vector2 CFrame Color3 UDim2 Enum",
+  "start": "lua"
+}
