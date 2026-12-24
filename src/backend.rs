@@ -59,6 +59,46 @@ pub struct Edit {
     pub text: String,
 }
 
+/// Fehler, die erst der Borrow-Checker findet: er läuft nur, wenn in der Funktion sonst alles stimmt
+const AUSLEIHE: [&str; 20] = [
+    "E0373", "E0381", "E0382", "E0384", "E0499", "E0502", "E0503", "E0505", "E0506", "E0507", "E0509", "E0515", "E0521", "E0594", "E0596", "E0597", "E0621", "E0713", "E0716",
+    "E0712",
+];
+
+/// In welchem Schritt rustc einen Fehler findet. Ein früher Fehler verdeckt die späteren.
+fn stufe(p: &Problem) -> u8 {
+    const SCHREIBWEISE: [&str; 8] = ["expected ", "unexpected ", "missing ", "mismatched closing", "this file contains an un", "unknown start of token", "unterminated ", "invalid "];
+    match p.code.as_deref() {
+        None if SCHREIBWEISE.iter().any(|s| p.msg.starts_with(s)) => 0,
+        Some("E0405" | "E0412" | "E0422" | "E0423" | "E0425" | "E0432" | "E0433") => 1,
+        Some(c) if AUSLEIHE.contains(&c) => 3,
+        _ => 2,
+    }
+}
+
+/// Früheste Stufe mit einem Fehler: alles danach kann rustc bisher verschwiegen haben.
+pub fn fruehste_stufe(problems: &[Problem]) -> u8 {
+    problems.iter().filter(|p| p.is_error).map(stufe).min().unwrap_or(3)
+}
+
+/// Zählt dieser Fehler gegen eine Korrektur? Nicht, wenn er vorher nur verdeckt war oder Syntax ihn gleich mit behebt.
+pub fn zaehlt(p: &Problem, bis_stufe: u8) -> bool {
+    p.is_error && stufe(p) <= bis_stufe && folge_fix(p).is_none()
+}
+
+/// Folge davon, dass etwas jetzt `&mut` ist: der Aufruf braucht auch `&mut`, die Variable `let mut`.
+pub fn folge_fix(p: &Problem) -> Option<&Fix> {
+    p.fixes.iter().find(|f| f.sure && (p.code.as_deref() == Some("E0596") || f.label == MUT_AUFRUF))
+}
+
+pub const MUT_AUFRUF: &str = "`&` → `&mut`";
+
+/// Dieselbe Korrektur aus zwei Meldungen nur einmal, sonst stünde da `let mut mut x`
+pub fn doppelte_fixes_weg(fixes: &mut Vec<Fix>) {
+    let mut schon: Vec<Vec<Edit>> = Vec::new();
+    fixes.retain(|f| !schon.contains(&f.edits) && { schon.push(f.edits.clone()); true });
+}
+
 /// Wendet Ersetzungen auf einen Text (Zeilen mit \n) an. Überlappende werden übersprungen,
 /// so landen bei Alternativen ("eins von diesen") nicht alle gleichzeitig im Code.
 pub fn apply_edits(text: &str, edits: &[&Edit]) -> String {

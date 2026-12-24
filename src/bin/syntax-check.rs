@@ -68,8 +68,9 @@ fn main() {
         // mehrere Runden: eine Korrektur kann die nächste möglich machen, z. B. `if x.len() > 0 { true } else { false }`
         // Sicherheitsnetz: hat eine geänderte Datei mehr Fehler als ganz am Anfang, kommt ihr Original zurück.
         // So lange prüfen, bis alles stabil ist: ein Fehler in lib.rs versteckt sonst Fehler in den Tests.
-        let fehler = |ps: &[Problem], path: &str| ps.iter().filter(|p| p.is_error && p.path == path).count();
         let basis = problems.clone();
+        let stufe = backend::fruehste_stufe(&basis);
+        let fehler = |ps: &[Problem], path: &str| ps.iter().filter(|p| p.path == path && backend::zaehlt(p, stufe)).count();
         let mut original: std::collections::HashMap<String, (String, bool, usize)> = std::collections::HashMap::new();
         let mut gesperrt = std::collections::HashSet::new();
         let mut zurueck = 0;
@@ -194,7 +195,8 @@ fn check(root: &Path, clippy: bool) -> Vec<Problem> {
 /// Setzt pro Problem die erste sichere Korrektur ein (rustc: "MachineApplicable") und speichert.
 /// Gibt je geänderter Datei zurück: Pfad, alter Text, CRLF, Anzahl Korrekturen.
 fn fix_sure(root: &Path, problems: &[Problem], gesperrt: &std::collections::HashSet<String>) -> Vec<(String, String, bool, usize)> {
-    let fixes: Vec<&backend::Fix> = problems.iter().filter(|p| !gesperrt.contains(&p.path)).filter_map(|p| p.fixes.iter().find(|f| f.sure)).collect();
+    let mut fixes: Vec<backend::Fix> = problems.iter().filter(|p| !gesperrt.contains(&p.path)).filter_map(|p| p.fixes.iter().find(|f| f.sure)).cloned().collect();
+    backend::doppelte_fixes_weg(&mut fixes);
     let mut paths: Vec<&str> = fixes.iter().flat_map(|f| f.edits.iter().map(|e| e.path.as_str())).collect();
     paths.sort_unstable();
     paths.dedup();

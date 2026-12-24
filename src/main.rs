@@ -320,7 +320,16 @@ struct Rueckweg {
     dateien: Vec<(String, String, String)>,
     /// Fehler vorher: in der einen Datei, bei `ganz` im ganzen Projekt
     vorher: usize,
+    /// bis zu welcher Stufe neue Fehler zählen, siehe `backend::zaehlt`
+    stufe: u8,
     ganz: bool,
+}
+
+/// Nach "Beheben" noch offen: was die Korrektur nach sich zieht, setzt Syntax nach dem nächsten Check mit ein
+struct Folge {
+    runden: u8,
+    /// Fehler von vorher (Datei, Zeile Code): die hat keiner angeklickt. None = "Alle beheben"
+    bekannt: Option<HashSet<(String, String)>>,
 }
 
 /// Name, was er tut, ist es eine Methode (bekommt Klammern)
@@ -727,6 +736,7 @@ struct App {
     check_texte: HashMap<String, String>, // Dateien, wie der laufende Check sie sieht
     geprueft: HashMap<String, String>,    // Dateien, zu denen die angezeigten Probleme gehören: nur darauf passen ihre Spalten
     rueckweg: Vec<Rueckweg>,
+    folge: Option<Folge>,
     format_beim_speichern: bool,
     #[cfg(neu)]
     umbenennen: Option<Umbenennen>,
@@ -823,6 +833,7 @@ impl Default for App {
             check_texte: HashMap::new(),
             geprueft: HashMap::new(),
             rueckweg: Vec::new(),
+            folge: None,
             format_beim_speichern: false,
             #[cfg(neu)]
             umbenennen: None,
@@ -953,6 +964,8 @@ impl App {
             }
             Action::FixProblem(i) => {
                 let fixes = self.problems.get(i).map(|p| p.fixes.iter().take(1).cloned().collect()).unwrap_or_default();
+                let bekannt = self.problems.iter().filter(|p| p.is_error).map(|p| self.stelle(p)).collect();
+                self.folge = Some(Folge { runden: 5, bekannt: Some(bekannt) });
                 self.apply_fixes(ctx, fixes);
             }
             Action::FixAll => {
@@ -961,6 +974,7 @@ impl App {
                 if fixes.is_empty() {
                     self.notify(ctx, tr("Nichts, was Syntax selbst beheben kann"));
                 }
+                self.folge = Some(Folge { runden: 5, bekannt: None });
                 self.apply_fixes(ctx, fixes);
             }
             Action::ToggleExplain => {
@@ -1263,6 +1277,7 @@ impl App {
         self.check_texte.clear();
         self.geprueft.clear();
         self.rueckweg.clear();
+        self.folge = None;
         #[cfg(neu)]
         {
             self.umbenennen = None;
@@ -1382,7 +1397,9 @@ impl App {
     }
 
     /// Setzt Korrekturen von rustc/clippy in die Dateien ein und speichert sie.
-    fn apply_fixes(&mut self, ctx: &egui::Context, fixes: Vec<backend::Fix>) {
+    fn apply_fixes(&mut self, ctx: &egui::Context, mut fixes: Vec<backend::Fix>) {
+        backend::doppelte_fixes_weg(&mut fixes);
+        let stufe = backend::fruehste_stufe(&self.problems);
         // "convert the identifier to snake case" usw.: eine Stelle, ein Name
         let is_rename = |f: &backend::Fix| f.label.starts_with("convert the identifier to") && f.edits.len() == 1 && f.edits[0].line == f.edits[0].end_line;
         let renames: Vec<backend::Edit> = fixes.iter().filter(|f| is_rename(f)).flat_map(|f| f.edits.clone()).collect();
@@ -1449,8 +1466,8 @@ impl App {
                     if verbunden.contains(path) {
                         gruppe.push((path.to_owned(), alt, new));
                     } else {
-                        let vorher = self.problems.iter().filter(|p| p.is_error && p.path == path).count();
-                        self.rueckweg.push(Rueckweg { dateien: vec![(path.to_owned(), alt, new)], vorher, ganz: false });
+                        let vorher = self.problems.iter().filter(|p| p.path == path && backend::zaehlt(p, stufe)).count();
+                        self.rueckweg.push(Rueckweg { dateien: vec![(path.to_owned(), alt, new)], vorher, stufe, ganz: false });
                     }
                     // alte Stellen gelten nicht mehr: Knöpfe weg, bis der neue Check da ist
                     self.geprueft.remove(path);
@@ -1461,7 +1478,7 @@ impl App {
             }
         }
         if !gruppe.is_empty() {
-            self.rueckweg.push(Rueckweg { dateien: gruppe, vorher: self.problems.iter().filter(|p| p.is_error).count(), ganz: true });
+            self.rueckweg.push(Rueckweg { dateien: gruppe, vorher: self.problems.iter().filter(|p| backend::zaehlt(p, stufe)).count(), stufe, ganz: true });
         }
         if done > 0 {
             self.after_save();
@@ -1477,10 +1494,12 @@ impl App {
                 // dieser Check lief noch auf dem alten Text; ist die Datei inzwischen anders gespeichert, kommt keiner mehr
                 if r.dateien.iter().all(|(path, _, neu)| self.files.iter().any(|f| f.path == *path && f.saved == *neu)) {
                     self.rueckweg.push(r);
+                } else {
+                    self.folge = None;
                 }
                 continue;
             }
-            let jetzt = self.problems.iter().filter(|p| p.is_error && (r.ganz || p.path == r.dateien[0].0)).count();
+            let jetzt = self.problems.iter().filter(|p| backend::zaehlt(p, r.stufe) && (r.ganz || p.path == r.dateien[0].0)).count();
             let text = |p: &str| self.files.iter().find(|f| f.path == p).map_or("", |f| f.text.as_str());
             // eine Gruppe ganz oder gar nicht: sonst hieße der Name in jeder Datei anders
             if !r.dateien.iter().all(|(path, _, neu)| zuruecknehmen(r.vorher, jetzt, text(path), neu)) {
@@ -1495,8 +1514,38 @@ impl App {
             }
         }
         if zurueck > 0 {
+            self.folge = None;
             self.notify(ctx, tr("Zurückgenommen: es hätte neue Fehler gemacht"));
             self.after_save();
+        } else if self.rueckweg.is_empty() {
+            self.folge_beheben(ctx);
+        }
+    }
+
+    /// Fehler wiedererkennen, auch wenn sich die Zeilennummern verschoben haben
+    fn stelle(&self, p: &Problem) -> (String, String) {
+        let zeile = self.files.iter().find(|f| f.path == p.path).and_then(|f| f.saved.lines().nth(p.line));
+        (p.path.clone(), zeile.unwrap_or_default().trim().to_owned())
+    }
+
+    /// Nächste Runde nach "Beheben": z. B. steht in der Funktion jetzt `&mut`, also brauchen es auch die Aufrufe
+    fn folge_beheben(&mut self, ctx: &egui::Context) {
+        let Some(Folge { runden, bekannt }) = self.folge.take() else { return };
+        let fixes: Vec<_> = self
+            .problems
+            .iter()
+            .filter(|p| p.is_error)
+            .filter_map(|p| match &bekannt {
+                None => p.fixes.iter().find(|f| f.sure),
+                Some(b) => backend::folge_fix(p).filter(|_| !b.contains(&self.stelle(p))),
+            })
+            .cloned()
+            .collect();
+        // inzwischen weitergetippt: nicht dazwischenfunken
+        let bereit = |e: &backend::Edit| self.files.iter().any(|f| f.path == e.path && !f.dirty() && self.geprueft.get(&f.path) == Some(&f.text));
+        if runden > 0 && !fixes.is_empty() && fixes.iter().flat_map(|f| &f.edits).all(bereit) {
+            self.folge = Some(Folge { runden: runden - 1, bekannt });
+            self.apply_fixes(ctx, fixes);
         }
     }
 
@@ -1614,7 +1663,7 @@ impl App {
         }
         let n = dateien.len();
         if n > 0 {
-            self.rueckweg.push(Rueckweg { dateien, vorher, ganz: true });
+            self.rueckweg.push(Rueckweg { dateien, vorher, stufe: 3, ganz: true });
             self.after_save();
             self.notify(ctx, &format!("{} → {}: {n} {}", u.alt, u.neu, tr(if n == 1 { "Datei" } else { "Dateien" })));
         }
@@ -4507,6 +4556,49 @@ mod tests {
         assert_eq!(gleiche_stelle(alt, neu, alt.find('b').unwrap() + 1), neu.find('b').unwrap() + 1);
         assert_eq!(gleiche_stelle(alt, neu, 0), 0);
         assert_eq!(gleiche_stelle(alt, neu, 99), neu.trim_end().len());
+    }
+
+    /// Klick auf "Beheben" mit echtem cargo, bis nichts mehr nachkommt
+    #[cfg(neu)]
+    #[test]
+    fn beheben_zieht_aufrufe_mit() {
+        let dir = std::env::temp_dir().join("syntax_test_beheben");
+        std::fs::remove_dir_all(&dir).ok();
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::write(dir.join("Cargo.toml"), "[package]\nname = \"x\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[workspace]\n").unwrap();
+        let ctx = egui::Context::default();
+        let lauf = |code: &str, wahl: &dyn Fn(&Problem) -> bool| {
+            std::fs::write(dir.join("src/main.rs"), code).unwrap();
+            let mut app = App { root: Some(dir.clone()), clippy: false, ..App::default() };
+            app.files = backend::load_folder(&dir).into_iter().map(|(path, text, crlf)| File { saved: text.clone(), path, text, crlf, on_disk: true }).collect();
+            app.git_laeuft = true; // kein git im Test
+            app.start_check();
+            let mut geklickt = false;
+            while app.checking || !geklickt {
+                if let Ok(Msg::Check(p, _)) = app.rx.recv_timeout(std::time::Duration::from_secs(60)) {
+                    app.problems = p;
+                    app.checking = false;
+                    app.geprueft = std::mem::take(&mut app.check_texte);
+                    app.korrekturen_pruefen(&ctx);
+                } else {
+                    panic!("kein Ergebnis von cargo");
+                }
+                if !std::mem::replace(&mut geklickt, true) {
+                    let i = app.problems.iter().position(wahl).expect("Fehler gefunden");
+                    app.run_action(&ctx, Action::FixProblem(i));
+                }
+            }
+            std::fs::read_to_string(dir.join("src/main.rs")).unwrap()
+        };
+        let code = "struct S {\n    n: u32,\n}\nfn mehr(s: &S) {\n    s.n += 1;\n}\nfn main() {\n    let s = S { n: 1 };\n    mehr(&s);\n    mehr(&s);\n    let z = 5;\n    z = 6;\n    println!(\"{} {z}\", s.n);\n}\n";
+        let e = |c: &'static str| move |p: &Problem| p.code.as_deref() == Some(c);
+        let neu = lauf(code, &e("E0594"));
+        assert!(neu.contains("s: &mut S") && neu.matches("mehr(&mut s)").count() == 2 && neu.contains("let mut s ="), "{neu}");
+        assert!(neu.contains("let z = 5"), "nur, was zum Klick gehört: {neu}");
+        // die Zahl stimmt jetzt, erst dadurch sieht rustc die zwei anderen Fehler: der Fix bleibt trotzdem
+        let neu = lauf("fn main() {\n    let a: i32 = \"5\";\n    let b = 1;\n    b = 2;\n    b = 3;\n    println!(\"{a}{b}\");\n}\n", &e("E0308"));
+        assert!(neu.contains("let a: i32 = 5;") && neu.contains("let b = 1"), "{neu}");
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[cfg(neu)]

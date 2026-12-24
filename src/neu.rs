@@ -27,7 +27,27 @@ pub fn hilfe(msg: &str) -> Vec<String> {
 
 /// Zusätzliche Korrekturen zu einer rustc-Meldung (Span der Meldung).
 pub fn fixes(span: &serde_json::Value) -> Vec<Fix> {
-    zahl_statt_text(span).into_iter().collect()
+    zahl_statt_text(span).or_else(|| mut_statt_lesen(span)).into_iter().collect()
+}
+
+/// `f(&x)`, wo `&mut` erwartet wird: rustc sagt das nur, ohne Korrektur.
+fn mut_statt_lesen(span: &serde_json::Value) -> Option<Fix> {
+    if span["label"] != "types differ in mutability" {
+        return None;
+    }
+    let zeile = &span["text"][0];
+    let von = zeile["highlight_start"].as_u64()? as usize - 1;
+    // `f(r)` mit `let r = &x` bleibt: da muss die andere Stelle geändert werden
+    let mut ab = zeile["text"].as_str()?.chars().skip(von);
+    if ab.next() != Some('&') || ab.next() == Some('&') {
+        return None;
+    }
+    let line = span["line_start"].as_u64()? as usize - 1;
+    Some(Fix {
+        label: crate::backend::MUT_AUFRUF.to_owned(),
+        sure: true,
+        edits: vec![Edit { path: span["file_name"].as_str()?.replace('\\', "/"), line, col: von + 1, end_line: line, end_col: von + 1, text: "mut ".to_owned() }],
+    })
 }
 
 /// `let x: i32 = "5";`: rustc schlägt nichts vor, aber Text aus lauter Ziffern, wo eine Zahl erwartet wird, ist eindeutig `5`.
